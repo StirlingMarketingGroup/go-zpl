@@ -36,8 +36,7 @@ type labelFile struct {
 // order on every run.
 func fixtureLabels(t testing.TB) []labelFile {
 	t.Helper()
-	var labels []labelFile
-	for _, pattern := range []string{"testdata/*.zpl", "testdata/visual/*/label.zpl", "site/static/examples/*.zpl"} {
+	glob := func(pattern string) []string {
 		paths, err := filepath.Glob(pattern)
 		if err != nil {
 			t.Fatal(err)
@@ -45,13 +44,17 @@ func fixtureLabels(t testing.TB) []labelFile {
 		if len(paths) == 0 {
 			t.Fatalf("no label files match %s", pattern)
 		}
-		for _, path := range paths {
-			raw, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			labels = append(labels, labelFile{path: path, zpl: string(raw)})
+		return paths
+	}
+	paths := slices.Concat(glob("testdata/*.zpl"), glob("testdata/visual/*/label.zpl"), glob("site/static/examples/*.zpl"))
+
+	labels := make([]labelFile, len(paths))
+	for i, path := range paths {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
 		}
+		labels[i] = labelFile{path: path, zpl: string(raw)}
 	}
 	return labels
 }

@@ -16,6 +16,8 @@
 //   - zpl_free — free PNG buffers returned by the render functions
 //   - zpl_version — library version string; do not free
 //
+// The functions can be called from several threads at once.
+//
 // Rust users should use the zpl-rs crate instead of calling this library
 // directly.
 //

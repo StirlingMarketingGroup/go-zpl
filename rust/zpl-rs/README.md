@@ -83,19 +83,9 @@ let png_bytes = render_with_options(zpl, &options).expect("Failed to render");
 
 ## Thread Safety
 
-**Important:** The underlying Go library is not thread-safe for concurrent renders. If you need to render from multiple threads, use a mutex:
+The render functions can be called from several threads at once.
 
-```rust
-use std::sync::Mutex;
-use zpl_rs::render;
-
-static ZPL_MUTEX: Mutex<()> = Mutex::new(());
-
-fn render_safe(zpl: &str) -> zpl_rs::Result<Vec<u8>> {
-    let _lock = ZPL_MUTEX.lock().unwrap();
-    render(zpl)
-}
-```
+This holds for libzpl 0.1.11 and later. An older libzpl can crash when two renders run at the same time: if `LIBZPL_VERSION` or `LIBZPL_PATH` selects one, hold a mutex around each render call.
 
 ## How it works
 

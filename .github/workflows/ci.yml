@@ -229,4 +229,4 @@ jobs:
           LIBZPL_PATH: ${{ github.workspace }}/cmd/libzpl/libzpl.so
         run: |
           cd rust/zpl-rs
-          cargo test -- --test-threads=1
+          cargo test

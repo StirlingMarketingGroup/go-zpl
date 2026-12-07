@@ -23,7 +23,6 @@ import (
 	"image/png"
 	"io"
 	"strings"
-	"sync"
 
 	"golang.org/x/image/font"
 	"golang.org/x/text/encoding/charmap"
@@ -32,6 +31,11 @@ import (
 )
 
 // Renderer holds configuration for rendering ZPL labels to images.
+//
+// A Renderer is safe for concurrent use by multiple goroutines, except for
+// setting its fields and for its configuration methods, WithSize and
+// WithIgnoreLabelHome. A render changes neither the Renderer nor the label,
+// so goroutines can share both.
 type Renderer struct {
 	// DPI is the printer resolution (203, 300, or 600 dots per inch); zero means
 	// DPI203. It sizes the default 4×6 inch canvas when neither the renderer nor
@@ -246,27 +250,13 @@ type canvas struct {
 	pendingBarcode interface{}
 }
 
-// The parsed fonts, shared by every render.
-var (
-	sharedFontMgr     *fontManager
-	sharedFontMgrOnce sync.Once
-	sharedFontMgrErr  error
-)
-
-func getSharedFontManager() (*fontManager, error) {
-	sharedFontMgrOnce.Do(func() {
-		sharedFontMgr, sharedFontMgrErr = newFontManager()
-	})
-	return sharedFontMgr, sharedFontMgrErr
-}
-
 func newCanvas(width, height int) (*canvas, error) {
 	img := image.NewRGBA(image.Rect(0, 0, width, height))
 
 	// Fill with white background using draw.Draw (faster than pixel-by-pixel)
 	draw.Draw(img, img.Bounds(), &image.Uniform{color.RGBA{255, 255, 255, 255}}, image.Point{}, draw.Src)
 
-	fm, err := getSharedFontManager()
+	fonts, err := parseFontsOnce()
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize fonts: %w", err)
 	}
@@ -274,13 +264,9 @@ func newCanvas(width, height int) (*canvas, error) {
 	return &canvas{
 		img: img,
 		fontMgr: &fontManager{
-			font0:        fm.font0,
-			fontA:        fm.fontA,
-			fontD:        fm.fontD,
-			fontE:        fm.fontE,
-			fontCJK:      fm.fontCJK,
+			fontSet:      fonts,
 			faceCache:    make(map[faceCacheKey]font.Face),
-			faceCacheCJK: make(map[faceCacheKey]font.Face),
+			faceCacheCJK: make(map[int]font.Face),
 		},
 		currentFont:        zpl.Font0,
 		fontHeight:         30,
@@ -456,7 +442,7 @@ func decodeFieldText(text string, charSet int) string {
 
 // drawText renders text at the current position using the current font settings.
 func (c *canvas) drawText(text string) {
-	if c.fontMgr == nil || text == "" {
+	if text == "" {
 		return
 	}
 

@@ -597,7 +597,7 @@ func (c *canvas) drawBarcode128(bc *zpl.BarcodeCode128, moduleWidth int) {
 	}
 
 	// Draw human-readable text if enabled
-	if bc.PrintInterpretation && c.fontMgr != nil {
+	if bc.PrintInterpretation {
 		// Calculate barcode width for centering
 		barcodeWidth := totalModules * moduleWidth
 

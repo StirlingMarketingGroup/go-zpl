@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [main, master]
 
+# A job's token is read-only unless the job asks for more.
+permissions:
+  contents: read
+
 jobs:
   test:
     name: Test
@@ -148,6 +152,7 @@ jobs:
       - name: Install llvm-mingw for Windows ARM64 cross-compilation
         run: |
           wget -q https://github.com/mstorsjo/llvm-mingw/releases/download/20240619/llvm-mingw-20240619-ucrt-ubuntu-20.04-x86_64.tar.xz
+          echo "27d33157cc252c29ad6f777a96a0d94176fea1b534ff09b5071485def143b90e  llvm-mingw-20240619-ucrt-ubuntu-20.04-x86_64.tar.xz" | sha256sum -c -
           tar -xf llvm-mingw-20240619-ucrt-ubuntu-20.04-x86_64.tar.xz
           echo "$PWD/llvm-mingw-20240619-ucrt-ubuntu-20.04-x86_64/bin" >> $GITHUB_PATH
 

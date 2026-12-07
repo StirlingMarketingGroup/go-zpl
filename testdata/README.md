@@ -4,13 +4,14 @@ This directory contains real-world ZPL label samples for testing parsing and ren
 
 ## Directory Structure
 
-- `ups/` - UPS shipping label samples
+- `visual/` - one folder per label of the visual regression tests: `label.zpl` and `baseline.png`, our own render
+- `scans/` - scans of printed font charts, and the glyphs cut from them
 
 ## Files
 
-### ups/import_control.zpl
+### visual/ups_import_control/label.zpl
 
-A UPS Expedited import control shipping label. Original sourced from a real shipment, with all personal information (names, addresses, phone numbers, tracking numbers) replaced with test data.
+A UPS Expedited import control shipping label. Original sourced from a real shipment, with all personal information (names, addresses, phone numbers, tracking numbers) replaced with test data. `README.md` shows its `baseline.png`.
 
 **Features demonstrated:**
 - `^LRN` - Label reverse print (disabled)

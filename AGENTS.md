@@ -107,11 +107,34 @@ Where appropriate, types should implement:
 
 - Unit tests for all ZPL command generators
 - Unit tests for all ZPL command parsers
-- **Visual regression tests** comparing rendered output to reference images
+- **Visual regression tests** comparing rendered output to reference images. After a render change you mean to keep, update the baselines: `UPDATE_VISUAL_BASELINE=1 go test ./render/ -run TestVisualRegression`
 - Integration tests that validate output against ZPL spec
 - Fuzz tests for parser robustness
 - Benchmark tests for performance-critical paths
 - Example tests for documentation
+
+## Releasing
+
+A release starts by hand, from `master`:
+
+    gh workflow run release.yml
+    gh workflow run release.yml -f bump=minor
+
+The first form releases the next patch version. The workflow picks the next version from the newest `v1.2.3` tag, so no file holds the version and two pull requests never conflict on one.
+
+What `.github/workflows/release.yml` does:
+
+1. `plan` picks the version and runs the tests. When a version tag is already on the commit, it keeps that version, so running the workflow again on the same commit finishes a release that failed halfway. After `master` has moved, re-run the failed jobs of that run instead: a new run releases the next version.
+2. Five jobs build `libzpl`, one per platform.
+3. `publish` creates the tag and the GitHub release, uploads the archives, and publishes `zpl-rs` to crates.io with the same version.
+
+Rules a workflow change must keep:
+
+- **The repo is given no credential as a secret.** A pushed branch brings its own workflow file, so it can read every secret the repo holds or the org shares with it. What a job must sign in to goes through the `release` environment, which only `master` can use.
+- **crates.io takes a publish only from `release.yml` in the `release` environment** (trusted publishing). No token is stored.
+- **No workflow pushes to `master`**, and the ruleset's bypass list names no app. What must reach `master` goes in a pull request. The README's example label is the visual test baseline `testdata/visual/ups_import_control/baseline.png`.
+- **The `publish` job names a third-party action by commit**, never by tag. A tag can move, and the action runs with the job's sign-in.
+- **A release job restores no cache.** Any job on `master` can write one.
 
 ## File Structure
 

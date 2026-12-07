@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -198,6 +199,104 @@ func TestBarcodeTakesFieldData(t *testing.T) {
 	}
 	if barcode != "A" || fieldData != 0 {
 		t.Fatalf("barcode %q field-data commands %d", barcode, fieldData)
+	}
+}
+
+func TestParseGraphicField(t *testing.T) {
+	tests := []struct {
+		name string
+		src  string
+		want *GraphicField // nil when the command builds no graphic
+	}{
+		{
+			name: "no bytes per row means one",
+			src:  "^XA^GFA,2,2,,FF00^FS^XZ",
+			want: &GraphicField{Format: GraphicFieldASCII, DataBytes: 2, TotalBytes: 2, BytesPerRow: 1, Data: "FF00"},
+		},
+		{
+			name: "base64 data keeps the header's counts",
+			src:  "^XA^GFA,2,2,1,:B64:/wA=:0000^FS^XZ",
+			want: &GraphicField{Format: GraphicFieldASCII, DataBytes: 2, TotalBytes: 2, BytesPerRow: 1, Data: "FF00"},
+		},
+		{
+			name: "binary data stops at its count",
+			src:  "^XA^GFB,2,2,1,AB\n^FS^XZ",
+			want: &GraphicField{Format: GraphicFieldBinary, DataBytes: 2, TotalBytes: 2, BytesPerRow: 1, BinaryData: []byte("AB")},
+		},
+		{name: "binary with a count of zero", src: "^XA^GFB,0,2,1,^FS^FO0,0^FDx^FS^XZ"},
+		{name: "no data", src: "^XA^GFA,2,2,1,^FS^FO0,0^FDx^FS^XZ"},
+		{name: "data that expands to nothing", src: "^XA^GFA,2,2,1,G^FS^FO0,0^FDx^FS^XZ"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got *GraphicField
+			for _, cmd := range mustParse(t, tt.src).Commands() {
+				if gf, ok := cmd.(*GraphicField); ok {
+					got = gf
+				}
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("graphic field %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+// commandKinds names each command of a parsed label, with its data where it
+// has some, so a test can compare the whole list.
+func commandKinds(label *Label) []string {
+	commands := label.Commands()
+	kinds := make([]string, len(commands))
+	for i, cmd := range commands {
+		kinds[i] = strings.TrimPrefix(fmt.Sprintf("%T", cmd), "*zpl.")
+		switch v := cmd.(type) {
+		case *FieldData:
+			kinds[i] += ":" + v.Data
+		case *BarcodeCode128:
+			kinds[i] += ":" + v.Data
+		}
+	}
+	return kinds
+}
+
+func TestParseFieldsThatDrawNothing(t *testing.T) {
+	tests := []struct {
+		name string
+		src  string
+		want []string
+	}{
+		{
+			name: "reverse print with nothing to draw gets an empty field data",
+			src:  "^XA^FO0,0^FR^FN1^FS^FO0,60^FDName^FS^XZ",
+			want: []string{"FieldOrigin", "FieldReverse", "FieldData:", "FieldOrigin", "FieldData:Name"},
+		},
+		{
+			name: "field block with nothing to draw gets an empty field data",
+			src:  "^XA^FO0,0^FB20,1^FN1^FS^FO0,60^FDName^FS^XZ",
+			want: []string{"FieldOrigin", "FieldBlock", "FieldData:", "FieldOrigin", "FieldData:Name"},
+		},
+		{
+			name: "text block with nothing to draw gets an empty field data",
+			src:  "^XA^FO0,0^TBN,20,20^FN1^FS^FO0,60^FDName^FS^XZ",
+			want: []string{"FieldOrigin", "TextBlock", "FieldData:", "FieldOrigin", "FieldData:Name"},
+		},
+		{
+			name: "barcode at the end of the input has no data",
+			src:  "^XA^FO0,0^BCN,50",
+			want: []string{"FieldOrigin", "BarcodeCode128:"},
+		},
+		{
+			name: "MaxiCode with no field data is not added",
+			src:  "^XA^FO0,0^BD2^FS^FO0,60^FDName^FS^XZ",
+			want: []string{"FieldOrigin", "FieldOrigin", "FieldData:Name"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := commandKinds(mustParse(t, tt.src)); !slices.Equal(got, tt.want) {
+				t.Errorf("commands %q, want %q", got, tt.want)
+			}
+		})
 	}
 }
 

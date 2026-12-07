@@ -115,6 +115,7 @@ Where appropriate, types should implement:
 
 ## Testing
 
+- **Every change is fully covered by tests.** Each line a pull request adds or changes runs in a test, and Codecov's patch coverage on the pull request reads 100%. CI measures a package with its own tests only, so a line in the root package needs a test in the root package: a `render` test does not count for it. A line that no test can reach is a line to delete.
 - Unit tests for all ZPL command generators
 - Unit tests for all ZPL command parsers
 - **Visual regression tests** comparing rendered output to reference images. After a render change you mean to keep, update the baselines: `UPDATE_VISUAL_BASELINE=1 go test ./render/ -run TestVisualRegression`

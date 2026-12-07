@@ -15,8 +15,12 @@ jobs:
     name: Test
     runs-on: ubuntu-latest
     steps:
+      # Two commits: on a pull request HEAD is the merge commit, and its
+      # first parent is the base the patch coverage check compares with.
       - name: Checkout code
         uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
 
       - name: Set up Go
         uses: actions/setup-go@v6
@@ -27,13 +31,18 @@ jobs:
         run: go mod download
 
       - name: Run tests
-        run: go test -v -race -coverprofile=coverage.out -covermode=atomic $(go list ./... | grep -v /examples/)
+        run: make test-coverage
 
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v5
         with:
           files: ./coverage.out
           fail_ci_if_error: false
+
+      # AGENTS.md, "Testing": every line a pull request changes is covered.
+      - name: Check that every changed line is covered
+        if: github.event_name == 'pull_request'
+        run: make patch-coverage-check BASE=HEAD^1
 
   lint:
     name: Lint

@@ -1,0 +1,6 @@
+# Every line a pull request adds or changes is covered by a test (AGENTS.md, "Testing").
+coverage:
+  status:
+    patch:
+      default:
+        target: 100%

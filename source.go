@@ -89,7 +89,8 @@ func (l *Label) SetFieldData(index int, data string) error {
 		if strings.Contains(data, "^") {
 			return fmt.Errorf("zpl: field %d has no ^FH, so its data cannot hold ^", index)
 		}
-		return l.spliceSource(field.dataStart, field.dataEnd, data)
+		l.spliceSource(field.dataStart, field.dataEnd, data)
+		return nil
 	}
 
 	var escaped strings.Builder
@@ -102,7 +103,8 @@ func (l *Label) SetFieldData(index int, data string) error {
 		}
 		escaped.WriteByte(data[i])
 	}
-	return l.spliceSource(field.dataStart, field.dataEnd, escaped.String())
+	l.spliceSource(field.dataStart, field.dataEnd, escaped.String())
+	return nil
 }
 
 // DeleteField removes the field's own commands from the label, from its first
@@ -124,7 +126,8 @@ func (l *Label) DeleteField(index int) error {
 			kept.WriteString(text[cmd.start:cmd.end])
 		}
 	}
-	return l.spliceSource(field.start, field.end, kept.String())
+	l.spliceSource(field.start, field.end, kept.String())
+	return nil
 }
 
 // InsertField writes commands into the label as one new field, before the
@@ -176,12 +179,13 @@ func (l *Label) InsertField(index int, commands ...Command) error {
 	if index < len(fields) {
 		at = fields[index].start
 	}
-	return l.spliceSource(at, at, text.String())
+	l.spliceSource(at, at, text.String())
+	return nil
 }
 
 // spliceSource replaces text[start:end] of the label's source with insert,
 // then parses the label's part again and makes the label what the parser read.
-func (l *Label) spliceSource(start, end int, insert string) error {
+func (l *Label) spliceSource(start, end int, insert string) {
 	source := l.parsed
 	text := source.text[source.partStart:start] + insert + source.text[end:source.partEnd]
 	// An edit is always after the block's ^XA, so the block is found where it was.
@@ -189,8 +193,7 @@ func (l *Label) spliceSource(start, end int, insert string) error {
 		if format.parsed.xaStart == source.xaStart-source.partStart {
 			format.dpi = l.dpi
 			*l = *format
-			return nil
+			return
 		}
 	}
-	return errors.New("zpl: the edited source has no ^XA where the label's block starts")
 }

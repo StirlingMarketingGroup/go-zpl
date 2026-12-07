@@ -266,6 +266,43 @@ func TestSetFieldDataBuiltLabel(t *testing.T) {
 	}
 }
 
+// Every edit method refuses a label with no source, and an index with no field.
+func TestEditMethodsRefuse(t *testing.T) {
+	field := []Command{NewFieldOrigin(1, 1), NewFieldData("Z")}
+	edits := []struct {
+		name string
+		edit func(label *Label, index int) error
+	}{
+		{name: "SetFieldData", edit: func(label *Label, index int) error { return label.SetFieldData(index, "X") }},
+		{name: "DeleteField", edit: func(label *Label, index int) error { return label.DeleteField(index) }},
+		{name: "InsertField", edit: func(label *Label, index int) error { return label.InsertField(index, field...) }},
+	}
+	for _, tt := range edits {
+		t.Run(tt.name, func(t *testing.T) {
+			built := NewLabel().TextField(0, 0, Font0, 10, 10, "Hi")
+			before := built.ZPL()
+			if err := tt.edit(built, 0); !errors.Is(err, errNotParsed) {
+				t.Errorf("built label: error %v, want errNotParsed", err)
+			}
+			if built.ZPL() != before {
+				t.Error("built label changed")
+			}
+
+			src := "^XA^FO0,0^FDHi^FS^XZ"
+			for _, index := range []int{-1, 5} {
+				parsed := mustParse(t, src)
+				err := tt.edit(parsed, index)
+				if err == nil || !strings.Contains(err.Error(), "out of range") {
+					t.Errorf("index %d: error %v, want out of range", index, err)
+				}
+				if parsed.ZPL() != src {
+					t.Errorf("index %d: label changed to %q", index, parsed.ZPL())
+				}
+			}
+		})
+	}
+}
+
 func TestSetFieldDataAfterAdd(t *testing.T) {
 	label := mustParse(t, "^XA^FO0,0^FDHi^FS^XZ")
 	label.Add(NewComment("x"))
@@ -450,6 +487,12 @@ func TestInsertFieldRefused(t *testing.T) {
 			src:     src,
 			cmds:    []Command{NewFieldData("A"), NewFieldData("B")},
 			wantErr: "exactly one field",
+		},
+		{
+			name:    "a command that ends the block",
+			src:     src,
+			cmds:    []Command{NewFieldOrigin(0, 0), NewComment("end^XZ")},
+			wantErr: "^XA or ^XZ",
 		},
 		{
 			name:    "after unclosed field",

@@ -16,9 +16,9 @@ permissions:
   contents: read
 
 concurrency:
-  # One run at a time on each ref, and a waiting run gives way to a newer one,
-  # so master's newest commit is always the last one deployed. The ref is in
-  # the name so that pull requests do not wait on each other or on a deploy.
+  # One run at a time on each ref, and a run that has started is left to
+  # finish, so a deploy is never cut off halfway. The ref is in the name so
+  # that pull requests do not wait on each other or on a deploy.
   group: pages-${{ github.ref }}
   cancel-in-progress: false
 
@@ -31,9 +31,9 @@ jobs:
           persist-credentials: false
 
       # Go, Node, Hugo and Dart Sass are each a fixed version, so the build
-      # never picks up a tool's newest release unasked: a new Hugo release
-      # once broke this build with no change on our side. To move to a new
-      # version, change it here. The pull request's run of this job tests it.
+      # never picks up a tool's newest release unasked. Go's version comes
+      # from go.mod, and the other three are named in their steps. A pull
+      # request that changes one tests it with its own run of this job.
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod

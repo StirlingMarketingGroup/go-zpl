@@ -11,6 +11,7 @@
 # Output of go coverage
 *.out
 coverage.html
+patch.diff
 
 # Go workspace
 go.work

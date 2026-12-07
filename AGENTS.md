@@ -115,7 +115,11 @@ Where appropriate, types should implement:
 
 ## Testing
 
-- **Every change is fully covered by tests.** Each line a pull request adds or changes runs in a test, and Codecov's patch coverage on the pull request reads 100%. CI measures a package with its own tests only, so a line in the root package needs a test in the root package: a `render` test does not count for it. A line that no test can reach is a line to delete.
+- **Every change is fully covered by tests.** Each Go line a pull request adds or changes runs in a test, and Codecov's patch coverage on the pull request reads 100%. CI fails the pull request when one does not (`internal/patchcover`).
+  - Run the same check before you push: `make patch-coverage`. It reads `git diff`, so `git add` a new file first.
+  - CI measures a package with its own tests only. A line in the root package needs a test in the root package: a `render` test does not count for it.
+  - A line that no test can reach is a line to delete.
+  - The commands under `cmd/` and the examples are outside the check, because no test can run a `main` function. Keep a `main` thin, and put what it does in a package that has tests.
 - Unit tests for all ZPL command generators
 - Unit tests for all ZPL command parsers
 - **Visual regression tests** comparing rendered output to reference images. After a render change you mean to keep, update the baselines: `UPDATE_VISUAL_BASELINE=1 go test ./render/ -run TestVisualRegression`
@@ -165,7 +169,7 @@ go-zpl/
 │   ├── render.go       # the renderer
 │   ├── font.go         # fonts and text
 │   └── barcode.go, qrcode.go, datamatrix.go, pdf417.go, maxicode.go, aztec.go
-├── internal/           # DataMatrix, PDF417 and MaxiCode encoders
+├── internal/           # DataMatrix, PDF417 and MaxiCode encoders, and the patch coverage check
 ├── cmd/                # zplrender, zplprint, libzpl (the C library)
 ├── rust/               # zpl-rs, the Rust crate over libzpl
 ├── site/               # the demo site (WebAssembly)

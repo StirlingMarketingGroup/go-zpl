@@ -1,4 +1,4 @@
-.PHONY: all test lint fmt vet build clean coverage fuzz help setup hooks wasm site site-dev
+.PHONY: all test lint fmt vet build clean coverage test-coverage patch-coverage patch-coverage-check fuzz help setup hooks wasm site site-dev
 
 # Default target
 all: lint test build
@@ -7,11 +7,32 @@ all: lint test build
 test:
 	go test -v -race ./...
 
-# Run tests with coverage
-coverage:
-	go test -v -race -coverprofile=coverage.out -covermode=atomic ./...
+# The packages whose lines must be covered: all but the commands, whose main
+# functions no test can run, and the examples.
+COVER_PKGS = $$(go list ./... | grep -v -e /cmd/ -e /examples/)
+
+# Run tests and write coverage.out. CI runs this.
+test-coverage:
+	go test -v -race -coverprofile=coverage.out -covermode=atomic $(COVER_PKGS)
+
+# Run tests with coverage report
+coverage: test-coverage
 	go tool cover -html=coverage.out -o coverage.html
 	@echo "Coverage report generated: coverage.html"
+
+# The commit a change is compared with: where the branch left master.
+BASE ?= $(shell git merge-base origin/master HEAD)
+
+# Check that every Go line changed since BASE is covered by a test
+patch-coverage: test-coverage patch-coverage-check
+
+# The same check, on a coverage.out that is already there. CI runs this after its tests.
+# The diff options keep a person's own git settings out of the diff's shape.
+patch-coverage-check:
+	@test -n "$(BASE)" || { echo "BASE is empty: fetch origin/master, or pass BASE=<commit>" >&2; exit 1; }
+	git diff -U0 --inter-hunk-context=0 --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ "$(BASE)" -- '*.go' > patch.diff
+	PATCH_PROFILE="$(CURDIR)/coverage.out" PATCH_DIFF="$(CURDIR)/patch.diff" PATCH_MODULE="$$(go list -m)" \
+		go test ./internal/patchcover -run '^TestPatchIsCovered$$' -count=1
 
 # Run linter
 lint:
@@ -40,7 +61,7 @@ fuzz:
 
 # Clean build artifacts
 clean:
-	rm -f coverage.out coverage.html
+	rm -f coverage.out coverage.html patch.diff
 	go clean -testcache
 
 # Install development tools
@@ -95,6 +116,8 @@ help:
 	@echo "  all       - Run lint, test, and build (default)"
 	@echo "  test      - Run all tests with race detection"
 	@echo "  coverage  - Run tests with coverage report"
+	@echo "  test-coverage  - Run tests and write coverage.out"
+	@echo "  patch-coverage - Check that every changed Go line is covered by a test"
 	@echo "  lint      - Run golangci-lint"
 	@echo "  fmt       - Format code with gofmt and goimports"
 	@echo "  vet       - Run go vet"

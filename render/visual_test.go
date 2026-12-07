@@ -86,6 +86,14 @@ var visualTestCases = []visualTestCase{
 		HeightDots: 1218,
 		DPI:        zpl.DPI203,
 	},
+	// README.md shows this label's baseline.png.
+	{
+		Name:       "UPS Import Control",
+		Dir:        "ups_import_control",
+		WidthDots:  812,  // From ^PW812 in ZPL
+		HeightDots: 1232, // 14 dots past 6": ^LH10,12 puts the last line at 1215 to 1229
+		DPI:        zpl.DPI203,
+	},
 }
 
 // TestVisualRegression compares our rendered output against our own baseline images.
@@ -299,8 +307,16 @@ func TestVisualRegressionFetchLabelary(t *testing.T) {
 		zplPath := filepath.Join(baseDir, "label.zpl")
 		labelaryPath := filepath.Join(baseDir, "labelary.png")
 
-		t.Logf("curl -s 'https://api.labelary.com/v1/printers/8dpmm/labels/%dx%d/0/' --data-binary @%s -o %s",
-			tc.Width, tc.Height, zplPath, labelaryPath)
+		// Labelary takes the label size in inches.
+		width, height := float64(tc.Width), float64(tc.Height)
+		if tc.WidthDots != 0 {
+			width = float64(tc.WidthDots) / float64(tc.DPI)
+		}
+		if tc.HeightDots != 0 {
+			height = float64(tc.HeightDots) / float64(tc.DPI)
+		}
+		t.Logf("curl -s 'https://api.labelary.com/v1/printers/8dpmm/labels/%gx%g/0/' --data-binary @%s -o %s",
+			width, height, zplPath, labelaryPath)
 	}
 }
 

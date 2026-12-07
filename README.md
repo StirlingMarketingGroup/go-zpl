@@ -2,7 +2,7 @@
 
 A native Go library for generating, parsing, and rendering ZPL (Zebra Programming Language) commands for thermal label printers.
 
-![Example UPS Label](testdata/ups/import_control_rendered.png)
+![Example UPS Label](testdata/visual/ups_import_control/baseline.png)
 
 ## Privacy
 

@@ -167,7 +167,7 @@ func TestMaxiCodeMode2FiveDigitZip(t *testing.T) {
 }
 
 func TestMaxiCodeMode2NonUSCountry(t *testing.T) {
-	// Mode 2 with country=000 (dummy data like import_control.zpl).
+	// Mode 2 with country=000 (dummy data like testdata/visual/ups_import_control/label.zpl).
 	// The upstream library rejects this (requires country=840), but our
 	// internal fork accepts any country code to match real Zebra behavior.
 	zplCode := "^XA^FO0,0^BD2^FH_^FD000000000000000" +

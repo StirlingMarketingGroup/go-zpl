@@ -97,6 +97,8 @@
 //
 // # Thread Safety
 //
-// Label instances are not safe for concurrent use. Create separate labels
-// for each goroutine or use appropriate synchronization.
+// A Label is not safe for concurrent use while it is built or edited: give
+// each goroutine its own label, or guard the label with a lock. Rendering is
+// safe from several goroutines at once: a render only reads its label, and a
+// render.Renderer is safe for concurrent use once it is configured.
 package zpl

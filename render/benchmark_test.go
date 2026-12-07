@@ -81,6 +81,26 @@ func BenchmarkRenderLabelaryNoEncode(b *testing.B) {
 	}
 }
 
+// A server renders on many goroutines at once with one Renderer. Renders
+// that wait on each other show up here, and not in the benchmarks above.
+func BenchmarkRenderLabelaryParallel(b *testing.B) {
+	label, err := zpl.Parse(labelaryExample)
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	renderer := New(zpl.DPI203).WithSize(812, 1218)
+
+	b.ResetTimer()
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			if _, err := renderer.Render(label); err != nil {
+				b.Error(err)
+			}
+		}
+	})
+}
+
 func BenchmarkParseLabelary(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		_, err := zpl.Parse(labelaryExample)

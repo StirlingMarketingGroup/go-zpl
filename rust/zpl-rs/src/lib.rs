@@ -7,8 +7,11 @@
 //!
 //! ## Thread Safety
 //!
-//! **Important:** The underlying Go library is not thread-safe for concurrent renders.
-//! If you need to render from multiple threads, use a mutex or serialize your render calls.
+//! The render functions can be called from several threads at once.
+//!
+//! This holds for libzpl 0.1.11 and later. An older libzpl can crash when two renders run
+//! at the same time: if `LIBZPL_VERSION` or `LIBZPL_PATH` selects one, hold a mutex around
+//! each render call.
 //!
 //! ## Distribution
 //!
@@ -351,5 +354,36 @@ mod tests {
         let zpl = b"^XA^FO50,50^A0N,30,30^FDBytes!^FS^XZ";
         let png = render_bytes(zpl).expect("render failed");
         assert_eq!(&png[0..4], &[0x89, b'P', b'N', b'G']);
+    }
+
+    #[test]
+    fn test_render_from_many_threads() {
+        let zpl = "^XA^FO50,50^A0N,30,30^FDHello from a thread!^FS^XZ";
+
+        // The threads render first, so that they are the first to use what
+        // libzpl builds on first use.
+        let rendered: Vec<Vec<u8>> = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        (0..20)
+                            .map(|_| render(zpl).expect("render failed"))
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            threads
+                .into_iter()
+                .flat_map(|thread| thread.join().expect("a render thread panicked"))
+                .collect()
+        });
+
+        let alone = render(zpl).expect("render failed");
+        for png in &rendered {
+            assert!(
+                png == &alone,
+                "a render next to other renders differs from a render alone"
+            );
+        }
     }
 }

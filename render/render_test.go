@@ -2,6 +2,7 @@ package render
 
 import (
 	"bytes"
+	"fmt"
 	"image"
 	"image/draw"
 	"image/jpeg"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -509,23 +511,85 @@ func TestRenderer_TextHorizontalScaling(t *testing.T) {
 	}
 }
 
-// A server renders labels on many goroutines at once.
+// A server renders labels on many goroutines at once, and each render must
+// draw what it draws alone. Renders that share a font face do not (#33): the
+// race detector reports the face, and without the detector the font code can
+// panic.
 func TestRenderer_ConcurrentRenders(t *testing.T) {
-	label, err := zpl.Parse("^XA^CF0,40^FO50,50^FDCONCURRENT RENDERS^FS^XZ")
+	// The label from #33, then a label with text in each font the renderer
+	// tells apart (0 and A to E), in each rotation, and one field of every
+	// other kind it draws.
+	var src strings.Builder
+	src.WriteString("^XA")
+	for i := range 40 {
+		fmt.Fprintf(&src, "^FO20,%d^A0N,30,30^FDShip to BANGLADESH Dhaka %d WXYZ abcdefghijklmnop^FS", 20+i*25, i)
+	}
+	src.WriteString("^XZ^XA")
+	for i, f := range "0ABCDE" {
+		for j, o := range "NRIB" {
+			fmt.Fprintf(&src, "^FO%d,%d^A%c%c,30,20^FDFont %c^FS", 20+j*150, 20+i*150, f, o, f)
+		}
+	}
+	src.WriteString(`
+^FO20,930^A0N,40,40^FD你好^FS
+^FO200,930^A0N,30,30^FB300,2,0,C^FDa field block that wraps to two lines^FS
+^FO520,930^A0N,30,30^TBN,100,60^FDa text block^FS
+^FO20,1010^BCN,60,Y,N^FD12345678^FS
+^FO330,1010^B7N,5,2^FD12345^FS
+^FO600,1000^BD2^FH_^FD00184012345[)>_1E01_1D961Z12345678_1DUPSN_1DABC123_1E07TEST_0D_1E_04^FS
+^FO640,20^BQN,2,3^FDMA,concurrent^FS
+^FO640,170^BON,3^FDconcurrent^FS
+^FO640,320^BXN,4,200^FDconcurrent^FS
+^FO640,470^GFA,8,8,1,FFAA55FFAA55FFAA^FS
+^FO640,560^GC80,4^FS
+^FO640,680^GE100,60,4^FS
+^FO640,780^GD100,60,4^FS
+^FO640,870^GB100,40,3^FS
+^XZ`)
+	labels, err := zpl.ParseAll(src.String())
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
+
+	// The fonts are parsed on first use. Reset them, so that the goroutines
+	// are the first to use them. Half of the goroutines share a Renderer,
+	// and half have their own.
+	parseFontsOnce = sync.OnceValues(parseFonts)
+	shared := New(zpl.DPI203)
+	rendered := make([][]image.Image, 8)
 	var wg sync.WaitGroup
-	for range 8 {
+	for g := range rendered {
 		wg.Go(func() {
-			for range 20 {
-				if _, err := New(zpl.DPI203).Render(label); err != nil {
-					t.Error(err)
-				}
+			renderer := shared
+			if g%2 == 1 {
+				renderer = New(zpl.DPI203)
 			}
+			images, err := renderer.RenderAll(labels)
+			if err != nil {
+				t.Errorf("render: %v", err)
+			}
+			rendered[g] = images
 		})
 	}
 	wg.Wait()
+
+	// Each label alone, copied before the next render: a renderer that
+	// reused one image would hand back its last label for all of them.
+	alone := make([][]byte, len(labels))
+	for i, label := range labels {
+		img, err := shared.Render(label)
+		if err != nil {
+			t.Fatalf("render: %v", err)
+		}
+		alone[i] = bytes.Clone(img.(*image.RGBA).Pix)
+	}
+	for g, images := range rendered {
+		for i := range images {
+			if !bytes.Equal(images[i].(*image.RGBA).Pix, alone[i]) {
+				t.Errorf("goroutine %d, label %d: a render next to other renders differs from a render alone", g, i)
+			}
+		}
+	}
 }
 
 // darkBounds renders one label at 4x6 inches and returns the box around its dark pixels.

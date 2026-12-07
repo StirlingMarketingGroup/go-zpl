@@ -6,6 +6,7 @@ import (
 	"image/color"
 	"image/draw"
 	"math"
+	"sync"
 
 	"golang.org/x/image/font"
 	"golang.org/x/image/font/opentype"
@@ -31,19 +32,29 @@ var notoCJKData []byte
 //go:embed letter_gothic_bold.ttf
 var letterGothicBoldData []byte
 
-// fontManager handles font loading and text rendering.
-type fontManager struct {
-	// Loaded fonts
+// fontSet is the embedded fonts, parsed. An opentype.Font is safe for
+// concurrent use, so every render shares one fontSet.
+type fontSet struct {
 	font0   *opentype.Font // CG Triumvirate Bold Condensed approximation (scanned from Zebra)
 	fontA   *opentype.Font // DejaVu Sans Mono (clean monospace with slashed zeros)
 	fontD   *opentype.Font // Letter Gothic Bold (typewriter-style for ^Ab, ^Ac, ^Ad)
 	fontE   *opentype.Font // OCR-B
 	fontCJK *opentype.Font // Noto Sans CJK SC Bold (fallback for CJK characters)
+}
 
-	// Cache for font faces at different sizes. A font.Face is not safe for
-	// concurrent use, so every canvas has its own cache over the shared fonts.
+// parseFontsOnce parses the embedded fonts on the first render. Every later
+// render gets the same fontSet.
+var parseFontsOnce = sync.OnceValues(parseFonts)
+
+// fontManager draws the text of one canvas.
+type fontManager struct {
+	*fontSet
+
+	// The faces this canvas has made. A font.Face is not safe for concurrent
+	// use: it keeps one glyph buffer and writes to it on every call. So a
+	// face never leaves its canvas.
 	faceCache    map[faceCacheKey]font.Face
-	faceCacheCJK map[faceCacheKey]font.Face
+	faceCacheCJK map[int]font.Face // the CJK fallback font, by height
 }
 
 type faceCacheKey struct {
@@ -95,7 +106,7 @@ func fontBaselineAdjust(f zpl.Font, height int) int { //nolint:revive,unparam //
 	}
 }
 
-func newFontManager() (*fontManager, error) {
+func parseFonts() (*fontSet, error) {
 	f0, err := opentype.Parse(font0Data)
 	if err != nil {
 		return nil, err
@@ -121,8 +132,7 @@ func newFontManager() (*fontManager, error) {
 		return nil, err
 	}
 
-	// The face caches stay nil: each canvas makes its own.
-	return &fontManager{font0: f0, fontA: fA, fontD: fD, fontE: fE, fontCJK: fCJK}, nil
+	return &fontSet{font0: f0, fontA: fA, fontD: fD, fontE: fE, fontCJK: fCJK}, nil
 }
 
 // getFont returns the opentype.Font for the given ZPL font identifier.
@@ -173,8 +183,7 @@ func (fm *fontManager) getFace(f zpl.Font, height int) (font.Face, error) {
 
 // getCJKFace returns the CJK fallback font face for the given size.
 func (fm *fontManager) getCJKFace(height int) (font.Face, error) {
-	key := faceCacheKey{font: zpl.Font0, height: height} // Use Font0 as key placeholder
-	if face, ok := fm.faceCacheCJK[key]; ok {
+	if face, ok := fm.faceCacheCJK[height]; ok {
 		return face, nil
 	}
 
@@ -187,7 +196,7 @@ func (fm *fontManager) getCJKFace(height int) (font.Face, error) {
 		return nil, err
 	}
 
-	fm.faceCacheCJK[key] = face
+	fm.faceCacheCJK[height] = face
 	return face, nil
 }
 

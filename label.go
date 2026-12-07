@@ -10,7 +10,9 @@ import (
 // Label represents a ZPL label with all its commands.
 // It implements fmt.Stringer, io.WriterTo, and encoding.TextMarshaler.
 //
-// A Label is not safe for concurrent use.
+// A Label is not safe for concurrent use while it is built or edited.
+// Several goroutines can render the same label at once: a render only
+// reads it.
 type Label struct {
 	commands []Command
 

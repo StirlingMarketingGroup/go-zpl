@@ -2,6 +2,7 @@
 name = "zpl-rs"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.89"
 authors = ["Stirling Marketing Group"]
 description = "ZPL (Zebra Programming Language) rendering library - parse and render thermal label ZPL to images"
 license = "MIT"
@@ -18,6 +19,9 @@ links = "zpl"
 reqwest = { version = "0.12", features = ["blocking"] }
 flate2 = "1.0"
 tar = "0.4"
-zip = "2.0"
+# No older zip is free of GHSA-m665-v7pm-7grj. A release archive is deflate
+# only, so zip's other formats are left out, and flate2 above supplies the
+# deflate backend.
+zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2"] }
 
 [dev-dependencies]

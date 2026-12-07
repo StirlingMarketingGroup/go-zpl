@@ -356,8 +356,9 @@ fn extract_zip(data: &[u8], extract_name: &str, out_path: &Path) -> io::Result<(
 
     for i in 0..archive.len() {
         let mut file = archive.by_index(i).map_err(io::Error::other)?;
+        let name = file.name().map_err(io::Error::other)?;
 
-        if file.name().ends_with(extract_name) || file.name() == extract_name {
+        if Path::new(&*name).file_name() == Some(extract_name.as_ref()) {
             let mut out_file = File::create(out_path)?;
             let mut contents = Vec::new();
             file.read_to_end(&mut contents)?;

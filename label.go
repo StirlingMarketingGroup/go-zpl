@@ -26,6 +26,9 @@ type Label struct {
 	pauseAndCut      int
 	replicates       int
 	overridePause    bool
+
+	// parsed is the text the label was parsed from. It is nil for a built label.
+	parsed *parsedSource
 }
 
 // NewLabel creates a new empty label with default settings.
@@ -213,7 +216,34 @@ func (l *Label) ZPL() string {
 
 // WriteTo writes the complete ZPL code to the given writer.
 // Implements io.WriterTo.
+//
+// A parsed label writes the text it was parsed from, for as long as its
+// commands generate the text they generated when it was parsed. After a
+// builder method (Add, SetSize, and the rest) or a change to a command value
+// alters that text, WriteTo generates it from the commands, as it does for a
+// built label.
 func (l *Label) WriteTo(w io.Writer) (int64, error) {
+	if l.writesSource() {
+		return strings.NewReader(l.parsed.text[l.parsed.partStart:l.parsed.partEnd]).WriteTo(w)
+	}
+	return l.writeGenerated(w)
+}
+
+// writesSource reports whether the label is a parsed label whose commands
+// still generate what they generated when it was parsed.
+func (l *Label) writesSource() bool {
+	return l.parsed != nil && l.generatedZPL() == l.parsed.generated
+}
+
+// generatedZPL returns the ZPL generated from the label's commands.
+func (l *Label) generatedZPL() string {
+	var buf strings.Builder
+	_, _ = l.writeGenerated(&buf)
+	return buf.String()
+}
+
+// writeGenerated writes the ZPL generated from the label's commands.
+func (l *Label) writeGenerated(w io.Writer) (int64, error) {
 	var total int64
 
 	// Start format

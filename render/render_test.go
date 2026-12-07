@@ -3,6 +3,7 @@ package render
 import (
 	"bytes"
 	"image"
+	"image/draw"
 	"image/jpeg"
 	"image/png"
 	"os"
@@ -747,5 +748,92 @@ func TestRenderRejectsUnsupportedDPI(t *testing.T) {
 	label := zpl.NewLabel().TextField(10, 10, zpl.Font0, 20, 20, "dpi")
 	if _, err := (&Renderer{DPI: zpl.DPI(-1)}).Render(label); err == nil {
 		t.Error("expected an error for an unsupported DPI, got nil")
+	}
+}
+
+// A render reads a label and never changes it: a parsed label still writes
+// its source afterwards and can still be edited.
+func TestRenderLeavesParsedLabelUnchanged(t *testing.T) {
+	tests := []struct {
+		name string
+		src  string
+	}{
+		{name: "barcode takes its data from a later ^FD", src: "^XA^MD30^FO20,20^BCN,60^BY2^FD12345^FS^XZ"},
+		{name: "PDF417 takes its data from a later ^FD", src: "^XA^MD30^FO20,20^B7N,5,2^BY2^FD12345^FS^XZ"},
+		{name: "blank barcode before a text field", src: "^XA^MD30^FO20,20^BCN,60^FD^FS^FO20,120^FDName^FS^XZ"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			label, err := zpl.Parse(tt.src)
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			if _, err := New(zpl.DPI203).Render(label); err != nil {
+				t.Fatalf("render: %v", err)
+			}
+			if got := label.ZPL(); got != tt.src {
+				t.Errorf("ZPL after render\n got %q\nwant %q", got, tt.src)
+			}
+			last := len(label.Fields()) - 1
+			if err := label.SetFieldData(last, "67890"); err != nil {
+				t.Errorf("edit after render: %v", err)
+			}
+		})
+	}
+}
+
+// What applies to one field ends with that field: the text field after it
+// draws the same as it does alone.
+func TestFieldLeavesNextFieldAlone(t *testing.T) {
+	// textRows renders src and returns the pixels of the rows that hold the
+	// text field.
+	textRows := func(t *testing.T, src string) []uint8 {
+		t.Helper()
+		label, err := zpl.Parse(src)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		label.SetSizeDots(400, 200)
+		img, err := New(zpl.DPI203).Render(label)
+		if err != nil {
+			t.Fatalf("render: %v", err)
+		}
+		rows := image.NewRGBA(image.Rect(0, 85, 400, 200))
+		draw.Draw(rows, rows.Bounds(), img, rows.Bounds().Min, draw.Src)
+		return rows.Pix
+	}
+
+	const text = "^CF0,30^FO10,90^FDName^FS"
+	want := textRows(t, "^XA"+text+"^XZ")
+	if bytes.Equal(want, textRows(t, "^XA^XZ")) {
+		t.Fatal("the text field alone draws nothing")
+	}
+
+	tests := []struct {
+		name  string
+		field string
+	}{
+		{name: "barcode", field: "^FO10,10^BCN,50,N^FD123^FS"},
+		{name: "reverse barcode", field: "^FO10,10^FR^BCN,50,N^FD123^FS"},
+		{name: "blank barcode", field: "^FO10,10^BCN,50,N^FD^FS"},
+		{name: "blank reverse barcode", field: "^FO10,10^FR^BCN,50,N^FD^FS"},
+		{name: "barcode with no ^FD", field: "^FO10,10^BCN,50,N^FS"},
+		{name: "PDF417 with no ^FD", field: "^FO10,10^B7N,5,2^FS"},
+		{name: "reverse QR code", field: "^FO10,10^FR^BQN,2,2^FDMA,1^FS"},
+		{name: "field block before a barcode", field: "^FO10,10^FB20,1^BCN,50,N^FD123^FS"},
+		{name: "field block before a barcode that takes a later ^FD", field: "^FO10,10^FB20,1^BCN,50,N^BY2^FD123^FS^BY2"},
+		{name: "reverse graphic", field: "^FO10,10^FR^GFA,2,2,1,FFFF^FS"},
+		{name: "reverse box", field: "^FO10,10^FR^GB40,40,4^FS"},
+		{name: "reverse text", field: "^FO10,10^FR^FDAbove^FS"},
+		{name: "reverse field with nothing to draw", field: "^FO10,10^FR^FN1^FS"},
+		{name: "field block with nothing to draw", field: "^FO10,10^FB20,1^FN1^FS"},
+		{name: "text block with nothing to draw", field: "^FO10,10^TBN,20,20^FN1^FS"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := textRows(t, "^XA"+tt.field+text+"^XZ"); !bytes.Equal(got, want) {
+				t.Error("the text field draws differently after this field than it does alone")
+			}
+		})
 	}
 }

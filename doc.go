@@ -27,6 +27,23 @@
 //	labels, err := zpl.ParseAll(multiPage)
 //	fmt.Println(len(labels))
 //
+// A parsed label writes its source back: ZPL returns the text it was parsed
+// from, with the commands the parser does not model and every line break.
+// Fields lists its fields, and SetFieldData, DeleteField and InsertField
+// change one field and leave every other byte as it is:
+//
+//	for i, field := range label.Fields() {
+//		fmt.Println(i, field.Data)
+//	}
+//	if err := label.SetFieldData(0, "new text"); err != nil {
+//		return err
+//	}
+//
+// This holds for as long as the label's commands generate the text they
+// generated when it was parsed. After a builder method (Add, SetSize, and the
+// rest) or a change to a command value alters that text, ZPL generates it
+// from the commands and the edit methods refuse the label.
+//
 // # Rendering
 //
 // The [github.com/StirlingMarketingGroup/go-zpl/render] package turns a Label

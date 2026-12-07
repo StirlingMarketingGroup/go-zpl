@@ -103,6 +103,16 @@ Where appropriate, types should implement:
 - Error messages should be actionable
 - No panics in library code; always return errors
 
+## The Go source test
+
+**Every piece of Go here follows a pattern the Go source already uses. Find that pattern and name it.**
+
+- Before you write or reshape a piece of Go (a function, a type and its methods, an option, a wrapper, a test helper), look for the same shape in the Go standard library and open the file. The source is at `$(go env GOROOT)/src`.
+- Match the shape, not the subject: what the piece takes and returns, who owns the state, where the decision is made, how an error leaves. `parse.go` splits the text into commands and then builds labels from them, the way `text/template/parse` lexes and then parses.
+- **If you cannot name an example, find out why before you go on.** It usually means the piece does something in an odd way. The nearest shape the Go source does have is usually the rewrite.
+- A piece that differs from its example needs a reason you can give in one sentence. A branch, a helper, a flag or a layer that the Go source does without is the first thing to take out.
+- A review lists the example for each new piece: our `file:line`, the Go source `package/file.go:line`, and one sentence on how the two match or differ.
+
 ## Testing
 
 - Unit tests for all ZPL command generators
@@ -140,31 +150,27 @@ Rules a workflow change must keep:
 
 ```
 go-zpl/
-├── zpl.go              # Main entry point, Label type
-├── command.go          # Base command interface and types
-├── commands/           # Individual ZPL command implementations
-│   ├── field.go        # ^FO, ^FD, ^FS, ^FT, etc.
-│   ├── font.go         # ^A, ^CF, ^FB
-│   ├── barcode.go      # All barcode commands
-│   ├── graphic.go      # ^GB, ^GC, ^GD, ^GE, ^GF
-│   └── label.go        # ^XA, ^XZ, ^PW, ^LL, etc.
-├── parser/             # ZPL parsing
-│   ├── lexer.go        # Tokenization
-│   ├── parser.go       # AST construction
-│   └── ast.go          # AST types
-├── render/             # ZPL rendering
-│   ├── render.go       # Main renderer
-│   ├── font.go         # Font rendering (built-in ZPL fonts)
-│   ├── barcode.go      # Barcode rendering
-│   ├── text.go         # Text layout and rendering
-│   └── dpi.go          # DPI handling (203, 300, 600)
-├── font/               # Built-in ZPL font definitions
-│   ├── font_a.go       # Font A bitmap data
-│   ├── font_b.go       # Font B bitmap data
-│   └── ...
-├── validate/           # ZPL validation
-├── testdata/           # Reference images and test fixtures
-└── examples/           # Usage examples
+├── label.go            # Label: the builder, and what a label writes
+├── command.go          # Command interface, orientations, units
+├── field.go            # ^FO, ^FT, ^FD, ^FB, ^TB, ^FR, ^FW, ^FX
+├── font.go             # ^A, ^CF, ^CI
+├── barcode.go          # barcode commands
+├── graphic.go          # ^GB, ^GC, ^GD, ^GE, ^GF, ^GS
+├── image.go            # image.Image to ^GF
+├── helpers.go          # one-call builder helpers (TextField, Code128, Box)
+├── parse.go            # Parse, ParseAll: splits ZPL into commands, builds labels
+├── source.go           # a parsed label's source: Fields and the edit methods
+├── render/             # Label to image
+│   ├── render.go       # the renderer
+│   ├── font.go         # fonts and text
+│   └── barcode.go, qrcode.go, datamatrix.go, pdf417.go, maxicode.go, aztec.go
+├── internal/           # DataMatrix, PDF417 and MaxiCode encoders
+├── cmd/                # zplrender, zplprint, libzpl (the C library)
+├── rust/               # zpl-rs, the Rust crate over libzpl
+├── site/               # the demo site (WebAssembly)
+├── testdata/           # label fixtures, visual baselines, scans
+├── examples/           # usage examples
+└── tools/              # font extraction tools
 ```
 
 ## Rendering Requirements

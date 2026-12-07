@@ -9,290 +9,451 @@ import (
 	"strings"
 )
 
-// Parse parses a ZPL string and returns the first Label.
-// For ZPL with multiple labels (multiple ^XA...^XZ blocks), use ParseAll.
+// Parse reads the first label in zpl: the first ^XA...^XZ block that prints,
+// or the first block when none prints. ZPL with no ^XA gives a label with no
+// commands. For ZPL with several labels, use ParseAll: Parse keeps only the
+// first label's part of zpl, or all of zpl when no block prints.
+//
+// A parsed label writes its source back: ZPL returns the text the label was
+// parsed from, and SetFieldData, DeleteField and InsertField change that
+// text. This holds for as long as the label's commands generate the text they
+// generated when it was parsed. After a builder method (Add, SetSize, and the
+// rest) or a change to a command value alters that text, ZPL generates it
+// from the commands and the edit methods refuse the label.
 func Parse(zpl string) (*Label, error) {
 	labels, err := ParseAll(zpl)
 	if err != nil {
 		return nil, err
 	}
-	if len(labels) == 0 {
-		return NewLabel(), nil
+	if len(labels) > 0 {
+		return labels[0], nil
 	}
-	return labels[0], nil
+	if formats := parseFormats(zpl); len(formats) > 0 {
+		return formats[0], nil
+	}
+
+	// No ^XA: the label has no block and no fields, and still writes zpl back.
+	label := NewLabel()
+	label.parsed = &parsedSource{
+		text:      zpl,
+		partEnd:   len(zpl),
+		generated: label.generatedZPL(),
+		xaStart:   -1,
+		xzStart:   len(zpl),
+		xzEnd:     len(zpl),
+	}
+	return label, nil
 }
 
-// ParseAll parses a ZPL string and returns all labels (one per ^XA...^XZ block).
+// ParseAll reads every ^XA...^XZ block that prints, in order. A block prints
+// when it holds something this package draws. The other blocks, such as a
+// setup-only block, are skipped. A final block missing its ^XZ is kept.
+//
+// Each label keeps its part of zpl, so when at least one block prints, the
+// ZPL of the returned labels, joined, equals zpl. A label's part ends with
+// its ^XZ and the text up to the next command. A skipped block stays with the
+// label that follows it, and what follows the last label stays with that one.
 func ParseAll(zpl string) ([]*Label, error) {
-	p := &parser{
-		input:  zpl,
-		pos:    0,
-		labels: make([]*Label, 0),
+	labels := make([]*Label, 0)
+	for _, format := range parseFormats(zpl) {
+		if format.HasDrawableContent() {
+			labels = append(labels, format)
+		}
 	}
-	return p.parseAll()
+
+	start := 0
+	for i, label := range labels {
+		label.parsed.partStart = start
+		if i < len(labels)-1 {
+			label.parsed.partEnd = label.parsed.xzEnd
+		}
+		start = label.parsed.partEnd
+	}
+	return labels, nil
 }
 
-// parser holds the state for parsing ZPL.
-type parser struct {
-	input  string
-	pos    int
-	label  *Label   // Current label being parsed
-	labels []*Label // All completed labels
-
-	// Current state
-	inFormat          bool // Inside ^XA...^XZ block
-	fieldHexIndicator rune // ^FH indicator for next ^FD/^FV
+// sourceCommand is one command as written in the source.
+type sourceCommand struct {
+	start int    // offset of the prefix character, ^ or ~
+	end   int    // offset of the next command's prefix, or len(input)
+	code  string // the command in upper case without its caret: "FO", "A0"; a ~ command keeps its tilde: "~JA"
+	text  string // what follows the code, up to end
 }
 
-func (p *parser) parseAll() ([]*Label, error) {
-	for p.pos < len(p.input) {
-		// Skip whitespace and newlines
-		p.skipWhitespace()
-		if p.pos >= len(p.input) {
-			break
+// splitSourceCommands splits ZPL into its commands. Every byte from the first
+// prefix character on belongs to exactly one command.
+func splitSourceCommands(input string) []sourceCommand {
+	var commands []sourceCommand
+	for start := nextPrefix(input, 0, "^~"); start < len(input); {
+		// A code is up to two letters or digits.
+		textStart := start + 1
+		for textStart < start+3 && textStart < len(input) {
+			ch := input[textStart]
+			isLetterOrDigit := (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')
+			if !isLetterOrDigit {
+				break
+			}
+			textStart++
+		}
+		code := strings.ToUpper(input[start+1 : textStart])
+		if input[start] == '~' {
+			code = "~" + code
 		}
 
-		ch := p.input[p.pos]
-
-		switch ch {
-		case '^':
-			if err := p.parseCaretCommand(); err != nil {
-				return nil, err
+		var end int
+		switch code {
+		case "FD", "FV", "FX":
+			// Field data and comments run to the next caret: a tilde in them is data.
+			end = nextPrefix(input, textStart, "^")
+		case "BX":
+			// ^BX takes an escape character as its seventh parameter, and ~
+			// is the default one: a ~ after the sixth comma is that parameter.
+			end = nextPrefix(input, textStart, "^~")
+			if end < len(input) && input[end] == '~' && input[end-1] == ',' && strings.Count(input[textStart:end], ",") == 6 {
+				end = nextPrefix(input, end+1, "^~")
 			}
-		case '~':
-			if err := p.parseTildeCommand(); err != nil {
-				return nil, err
+		case "GF":
+			// Binary data can contain ^ and ~, so it ends by its byte count.
+			dataEnd := textStart
+			if header, dataAt := readGraphicFieldHeader(input[textStart:]); header.format == GraphicFieldBinary && header.dataBytes > 0 {
+				dataEnd = len(input)
+				if dataStart := textStart + dataAt; header.dataBytes < len(input)-dataStart {
+					dataEnd = dataStart + header.dataBytes
+				}
 			}
+			end = nextPrefix(input, dataEnd, "^~")
 		default:
-			// Skip unknown characters
-			p.pos++
+			end = nextPrefix(input, textStart, "^~")
 		}
-	}
 
-	// If we have an unfinished label (no closing ^XZ) with drawable content, add it
-	if p.label != nil && p.label.HasDrawableContent() {
-		p.labels = append(p.labels, p.label)
+		commands = append(commands, sourceCommand{start: start, end: end, code: code, text: input[textStart:end]})
+		start = end
 	}
-
-	return p.labels, nil
+	return commands
 }
 
-func (p *parser) skipWhitespace() {
-	for p.pos < len(p.input) {
-		ch := p.input[p.pos]
-		if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' {
-			p.pos++
-		} else {
+// nextPrefix returns the offset of the first of the prefix characters at or
+// after from, or len(input) when there is none.
+func nextPrefix(input string, from int, prefixes string) int {
+	if i := strings.IndexAny(input[from:], prefixes); i >= 0 {
+		return from + i
+	}
+	return len(input)
+}
+
+// graphicFieldHeader is what a ^GF command says before its data.
+type graphicFieldHeader struct {
+	format      GraphicFieldFormat
+	dataBytes   int
+	totalBytes  int
+	bytesPerRow int
+}
+
+// readGraphicFieldHeader reads the header from text, what follows "^GF". It
+// also returns where the data starts in text.
+func readGraphicFieldHeader(text string) (header graphicFieldHeader, dataAt int) {
+	header.format = GraphicFieldASCII
+	i := 0
+	if i < len(text) && text[i] != ',' {
+		header.format = GraphicFieldFormat(text[i])
+		i++
+	}
+	if i < len(text) && text[i] == ',' {
+		i++
+	}
+	header.dataBytes, i = readGraphicFieldCount(text, i)
+	if i < len(text) && text[i] == ',' {
+		i++
+	}
+	header.totalBytes, i = readGraphicFieldCount(text, i)
+	if i < len(text) && text[i] == ',' {
+		i++
+	}
+	header.bytesPerRow, i = readGraphicFieldCount(text, i)
+	if header.bytesPerRow == 0 {
+		header.bytesPerRow = 1
+	}
+	if i < len(text) && text[i] == ',' {
+		i++
+	}
+
+	// USPS Ship writes a line break between the comma and binary data. The
+	// break is not data: counted, the data would end short of the next command.
+	// The count is compared with what is left so that a huge one cannot wrap.
+	if header.format == GraphicFieldBinary && header.dataBytes > 0 {
+		for header.dataBytes < len(text)-i && (text[i] == '\r' || text[i] == '\n') && text[i+header.dataBytes] != '^' {
+			i++
+		}
+	}
+	return header, i
+}
+
+// readGraphicFieldCount reads one number of a ^GF header, starting at i. The
+// number ends at a comma, a command prefix or a line break. It returns 0 when
+// the number is empty or invalid.
+func readGraphicFieldCount(text string, i int) (count, next int) {
+	start := i
+	for i < len(text) {
+		ch := text[i]
+		if ch == ',' || ch == '^' || ch == '~' || ch == '\r' || ch == '\n' {
 			break
 		}
+		i++
 	}
+	return parseInt(text[start:i], 0), i
 }
 
-func (p *parser) parseCaretCommand() error {
-	p.pos++ // Skip ^
-	if p.pos >= len(p.input) {
-		return nil
-	}
+var lineBreaks = strings.NewReplacer("\r", "", "\n", "")
 
-	// Read command name (1-2 characters)
-	cmd := p.readCommandName()
-	if cmd == "" {
-		return nil
+// splitParams splits a command's text into its comma-separated parameters.
+// Line breaks are dropped, and an empty last parameter is left out.
+func splitParams(text string) []string {
+	params := strings.Split(lineBreaks.Replace(text), ",")
+	if params[len(params)-1] == "" {
+		params = params[:len(params)-1]
 	}
+	return params
+}
 
-	switch cmd {
-	case "XA":
-		p.inFormat = true
-		p.label = NewLabel()    // Start a new label
-		p.fieldHexIndicator = 0 // Reset state for new label
-		return nil
-	case "XZ":
-		p.inFormat = false
-		if p.label != nil {
-			// Only keep labels that produce ink; setup-only blocks (^XA^MCY^XZ) are skipped
-			if p.label.HasDrawableContent() {
-				p.labels = append(p.labels, p.label)
+// sourceField is one field in a label's source: its first field command
+// through its ^FS and the line break after it.
+type sourceField struct {
+	start, end         int  // span in the source text
+	dataStart, dataEnd int  // the ^FD or ^FV data inside the span; set only when hasData
+	hasData            bool // the field has a ^FD or ^FV command
+	closed             bool // the field ends with ^FS
+	hexIndicator       byte // the ^FH indicator the data is read with; 0 when it has none
+}
+
+// sourceFields returns the fields of one ^XA...^XZ block. commands are the
+// ones after its ^XA and before its ^XZ. blockEnd is where its ^XZ starts, or
+// the end of the text when it has none.
+//
+// A field opens at its first field command and closes at ^FS. The other
+// commands open no field, so the ones written between two fields belong to
+// neither.
+func sourceFields(commands []sourceCommand, blockEnd int) []sourceField {
+	var fields []sourceField
+	var field sourceField
+	open := false
+	// As in the parser, ^FH sets the indicator and the next ^FD or ^FV uses it up.
+	var hexIndicator byte
+
+	for _, cmd := range commands {
+		if !open {
+			if !isFieldCommand(cmd.code) {
+				continue
 			}
-			p.label = nil
+			open = true
+			field = sourceField{start: cmd.start}
 		}
-		return nil
+
+		textStart := cmd.end - len(cmd.text)
+		switch cmd.code {
+		case "FH":
+			hexIndicator = fieldHexIndicator(cmd.text)
+		case "FD", "FV":
+			field.hasData = true
+			field.dataStart = textStart
+			field.dataEnd = cmd.end
+			field.hexIndicator = hexIndicator
+			hexIndicator = 0
+		case "FS":
+			// The field takes the line break after its ^FS. A blank line or
+			// an indent after that belongs to no field.
+			field.end = textStart
+			switch {
+			case strings.HasPrefix(cmd.text, "\r\n"):
+				field.end += 2
+			case strings.HasPrefix(cmd.text, "\r"), strings.HasPrefix(cmd.text, "\n"):
+				field.end++
+			}
+			field.closed = true
+			fields = append(fields, field)
+			open = false
+		}
+	}
+
+	if open {
+		field.end = blockEnd
+		fields = append(fields, field)
+	}
+	return fields
+}
+
+// isFieldCommand reports whether a command belongs to one field: it places
+// the field, formats it, or gives it its data. Every other command sets
+// printer state that later fields read too (^CF, ^BY, ^CI), or is a comment
+// or a ~ command.
+func isFieldCommand(code string) bool {
+	switch code {
+	case "FO", "FT", "FM", "FB", "TB", "FC", "FD", "FE", "FV", "FH", "FN", "FP", "FR", "SN", "SF", "XG", "IL", "IM", "RF":
+		return true
+	case "", "BY":
+		return false
+	}
+	// Fonts (^A), barcodes (^B) and graphics (^G).
+	return code[0] == 'A' || code[0] == 'B' || code[0] == 'G'
+}
+
+// parser builds labels from source commands.
+type parser struct {
+	input    string
+	commands []sourceCommand
+	next     int    // index of the next command to build
+	label    *Label // the open ^XA block, nil outside one
+	xaIndex  int    // index of the open block's ^XA command
+	// fieldStart is where the open field's commands start in label.commands.
+	fieldStart int
+	formats    []*Label // every block read so far, drawable or not
+
+	fieldHexIndicator byte // ^FH indicator for next ^FD/^FV
+}
+
+// parseFormats reads every ^XA block of input, drawable or not. Each label's
+// part of the source is the whole input.
+func parseFormats(input string) []*Label {
+	p := &parser{input: input, commands: splitSourceCommands(input)}
+	for p.next < len(p.commands) {
+		cmd := p.commands[p.next]
+		p.next++
+		p.parseCommand(cmd)
+	}
+
+	// A final block missing its ^XZ ends where the input ends.
+	if p.label != nil {
+		p.closeFormat(p.commands[p.xaIndex+1:], len(input), len(input))
+	}
+	return p.formats
+}
+
+func (p *parser) parseCommand(cmd sourceCommand) {
+	switch cmd.code {
+	case "XA":
+		// A block still open here never saw its ^XZ, and is dropped.
+		p.label = NewLabel()
+		p.fieldHexIndicator = 0
+		p.fieldStart = 0
+		p.xaIndex = p.next - 1
+		return
+	case "XZ":
+		if p.label != nil {
+			p.closeFormat(p.commands[p.xaIndex+1:p.next-1], cmd.start, cmd.end)
+		}
+		return
 	}
 
 	// Skip commands outside ^XA...^XZ block
 	if p.label == nil {
-		p.skipToNextCommand()
-		return nil
+		return
 	}
 
-	switch cmd {
+	switch cmd.code {
 	case "FO":
-		return p.parseFieldOrigin()
+		p.parseFieldOrigin(cmd)
 	case "FT":
-		return p.parseFieldTypeset()
-	case "FD":
-		return p.parseFieldData()
-	case "FV":
-		return p.parseFieldData() // FV is like FD but for variable data
+		p.parseFieldTypeset(cmd)
+	case "FD", "FV": // FV is like FD but for variable data
+		p.parseFieldData(cmd)
 	case "FS":
-		// Field separator - nothing to do
+		// The renderer ends a field when it draws it. A field that ends
+		// with nothing drawn gets an empty field data, so that it ends too.
+		if p.fieldDrawsNothing() {
+			p.label.Add(NewFieldData(""))
+		}
+		p.fieldStart = len(p.label.commands)
 	case "FR":
 		p.label.Add(NewFieldReverse())
 	case "FW":
-		return p.parseFieldDirection()
+		p.parseFieldDirection(cmd)
 	case "FH":
-		return p.parseFieldHexIndicator()
+		p.fieldHexIndicator = fieldHexIndicator(cmd.text)
 	case "A0", "A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9",
 		"AA", "AB", "AC", "AD", "AE", "AF", "AG", "AH", "AI", "AJ",
 		"AK", "AL", "AM", "AN", "AO", "AP", "AQ", "AR", "AS", "AT",
 		"AU", "AV", "AW", "AX", "AY", "AZ":
-		return p.parseScalableFont(cmd)
+		p.parseScalableFont(cmd)
 	case "CF":
-		return p.parseChangeFont()
+		p.parseChangeFont(cmd)
 	case "FB":
-		return p.parseFieldBlock()
+		p.parseFieldBlock(cmd)
 	case "TB":
-		return p.parseTextBlock()
+		p.parseTextBlock(cmd)
 	case "BY":
-		return p.parseBarcodeDefault()
+		p.parseBarcodeDefault(cmd)
 	case "BC":
-		return p.parseBarcodeCode128()
+		p.parseBarcodeCode128(cmd)
 	case "GB":
-		return p.parseGraphicBox()
+		p.parseGraphicBox(cmd)
 	case "GC":
-		return p.parseGraphicCircle()
+		p.parseGraphicCircle(cmd)
 	case "GD":
-		return p.parseGraphicDiagonalLine()
+		p.parseGraphicDiagonalLine(cmd)
 	case "GE":
-		return p.parseGraphicEllipse()
+		p.parseGraphicEllipse(cmd)
 	case "GF":
-		return p.parseGraphicField()
+		p.parseGraphicField(cmd)
 	case "PO":
-		return p.parsePrintOrientation()
+		p.parsePrintOrientation(cmd)
 	case "PW":
-		return p.parsePrintWidth()
+		p.parsePrintWidth(cmd)
 	case "LL":
-		return p.parseLabelLength()
+		p.parseLabelLength(cmd)
 	case "LH":
-		return p.parseLabelHome()
+		p.parseLabelHome(cmd)
 	case "CI":
-		return p.parseCharacterSet()
+		p.parseCharacterSet(cmd)
 	case "FX":
-		return p.parseComment()
+		p.parseComment(cmd)
 	case "BD":
-		return p.parseMaxiCode()
+		p.parseMaxiCode(cmd)
 	case "BQ":
-		return p.parseBarcodeQR()
+		p.parseBarcodeQR(cmd)
 	case "BX":
-		return p.parseBarcodeDataMatrix()
+		p.parseBarcodeDataMatrix(cmd)
 	case "B7":
-		return p.parseBarcodePDF417()
+		p.parseBarcodePDF417(cmd)
 	case "BO":
-		return p.parseBarcodeAztec()
+		p.parseBarcodeAztec(cmd)
 	case "PQ":
-		return p.parsePrintQuantity()
-	// Commands we recognize but ignore for now
-	case "LR", "MN", "MF", "MC", "CV", "DN", "B3":
-		p.skipToNextCommand()
-	default:
-		// Unknown command - skip to next command
-		p.skipToNextCommand()
+		p.parsePrintQuantity(cmd)
 	}
-
-	return nil
 }
 
-func (p *parser) parseTildeCommand() error { //nolint:unparam // Error return reserved for future commands
-	p.pos++ // Skip ~
-	if p.pos >= len(p.input) {
-		return nil
+// fieldDrawsNothing reports whether the open field set something for itself,
+// ^FR, ^FB, ^TB or a barcode that takes a later ^FD, and no command after
+// that drew.
+func (p *parser) fieldDrawsNothing() bool {
+	for i := len(p.label.commands) - 1; i >= p.fieldStart; i-- {
+		switch cmd := p.label.commands[i].(type) {
+		case *FieldReverse, *FieldBlock, *TextBlock:
+			return true
+		case *BarcodeCode128:
+			return cmd.Data == ""
+		case *BarcodePDF417:
+			return cmd.Data == ""
+		case *FieldData, *GraphicBox, *GraphicCircle, *GraphicDiagonalLine, *GraphicEllipse, *GraphicField,
+			*BarcodeMaxiCode, *BarcodeQR, *BarcodeDataMatrix, *BarcodeAztec:
+			return false
+		}
 	}
-
-	// Read command name
-	cmd := p.readCommandName()
-	if cmd == "" {
-		return nil
-	}
-
-	// Most tilde commands are printer control - skip them
-	p.skipToNextCommand()
-	return nil
+	return false
 }
 
-func (p *parser) readCommandName() string {
-	start := p.pos
-	for p.pos < len(p.input) {
-		ch := p.input[p.pos]
-		if (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') {
-			p.pos++
-			if p.pos-start >= 2 {
-				break // Command names are max 2 chars
-			}
-		} else {
-			break
-		}
+// closeFormat ends the open block and keeps its label. inner are the block's
+// commands between ^XA and ^XZ.
+func (p *parser) closeFormat(inner []sourceCommand, xzStart, xzEnd int) {
+	p.label.parsed = &parsedSource{
+		text:      p.input,
+		partEnd:   len(p.input),
+		generated: p.label.generatedZPL(),
+		fields:    sourceFields(inner, xzStart),
+		xaStart:   p.commands[p.xaIndex].start,
+		xzStart:   xzStart,
+		xzEnd:     xzEnd,
 	}
-	return strings.ToUpper(p.input[start:p.pos])
-}
-
-func (p *parser) readParams() []string {
-	var params []string
-	var current strings.Builder
-
-	for p.pos < len(p.input) {
-		ch := p.input[p.pos]
-
-		if ch == '^' || ch == '~' {
-			// Start of next command
-			break
-		}
-
-		if ch == ',' {
-			params = append(params, current.String())
-			current.Reset()
-			p.pos++
-			continue
-		}
-
-		if ch == '\r' || ch == '\n' {
-			p.pos++
-			continue
-		}
-
-		current.WriteByte(ch)
-		p.pos++
-	}
-
-	// Add final parameter if non-empty
-	if current.Len() > 0 {
-		params = append(params, current.String())
-	}
-
-	return params
-}
-
-// readIntParam reads a numeric parameter from the current position,
-// stopping at comma, ^, ~, or end of input. Returns 0 if empty or invalid.
-func (p *parser) readIntParam() int {
-	var sb strings.Builder
-	for p.pos < len(p.input) {
-		ch := p.input[p.pos]
-		if ch == ',' || ch == '^' || ch == '~' || ch == '\r' || ch == '\n' {
-			break
-		}
-		sb.WriteByte(ch)
-		p.pos++
-	}
-	return parseInt(sb.String(), 0)
-}
-
-func (p *parser) skipToNextCommand() {
-	for p.pos < len(p.input) {
-		ch := p.input[p.pos]
-		if ch == '^' || ch == '~' {
-			break
-		}
-		p.pos++
-	}
+	p.formats = append(p.formats, p.label)
+	p.label = nil
 }
 
 func parseInt(s string, def int) int {
@@ -321,20 +482,18 @@ func parseFloat(s string, def float64) float64 {
 
 // Command parsers
 
-func (p *parser) parseFieldOrigin() error {
-	params := p.readParams()
+func (p *parser) parseFieldOrigin(cmd sourceCommand) {
+	params := splitParams(cmd.text)
 	x := parseInt(getParam(params, 0), 0)
 	y := parseInt(getParam(params, 1), 0)
 	p.label.Add(NewFieldOrigin(x, y).WithJustification(fieldJustifyParam(getParam(params, 2))))
-	return nil
 }
 
-func (p *parser) parseFieldTypeset() error {
-	params := p.readParams()
+func (p *parser) parseFieldTypeset(cmd sourceCommand) {
+	params := splitParams(cmd.text)
 	x := parseInt(getParam(params, 0), 0)
 	y := parseInt(getParam(params, 1), 0)
 	p.label.Add(NewFieldTypeset(x, y).WithJustification(fieldJustifyParam(getParam(params, 2))))
-	return nil
 }
 
 // fieldJustifyParam reads ^FO/^FT z. 1 is right; 0, 2, and empty stay unset.
@@ -345,72 +504,60 @@ func fieldJustifyParam(z string) Justification {
 	return 0
 }
 
-func (p *parser) parseFieldDirection() error {
-	params := p.readParams()
+func (p *parser) parseFieldDirection(cmd sourceCommand) {
+	params := splitParams(cmd.text)
 	orient := OrientationNormal
 	if getParam(params, 0) != "" {
 		orient = Orientation(getParam(params, 0)[0])
 	}
 	p.label.Add(NewFieldDirection(orient))
-	return nil
 }
 
-func (p *parser) parseFieldHexIndicator() error {
-	// ^FH command: optional single-character indicator, default '_'
-	if p.pos >= len(p.input) || p.input[p.pos] == '^' || p.input[p.pos] == '~' {
-		p.fieldHexIndicator = '_'
-		return nil
+// fieldHexIndicator returns the indicator a ^FH command sets: the character
+// after the command, or the default '_' when it has none. A line break after
+// ^FH is not an indicator: a printer ignores line breaks between commands.
+func fieldHexIndicator(text string) byte {
+	if text == "" || text[0] == '\r' || text[0] == '\n' {
+		return '_'
 	}
-	p.fieldHexIndicator = rune(p.input[p.pos])
-	p.pos++
-	return nil
+	return text[0]
 }
 
-func (p *parser) parseFieldData() error {
-	// Read until ^FS
-	var sb strings.Builder
-	for p.pos < len(p.input) {
-		if strings.HasPrefix(p.input[p.pos:], "^FS") {
-			p.pos += 3
-			break
-		}
-		if p.input[p.pos] == '^' {
-			// Another command - stop here
-			break
-		}
-		sb.WriteByte(p.input[p.pos])
-		p.pos++
-	}
-	data := sb.String()
+func (p *parser) parseFieldData(cmd sourceCommand) {
+	// An empty ^FD is still a field: it uses up the ^FB, ^FR or barcode
+	// command before it, which must not reach the next field.
+	p.label.Add(NewFieldData(p.fieldData(cmd)))
+}
+
+// fieldData returns the data of a ^FD or ^FV command, with the hex escapes
+// decoded when a ^FH came before it.
+func (p *parser) fieldData(cmd sourceCommand) string {
+	data := cmd.text
 	if p.fieldHexIndicator != 0 {
 		data = decodeHexEscapes(data, p.fieldHexIndicator)
 	}
-	// An empty ^FD is still a field: it uses up the ^FB, ^FR or barcode
-	// command before it, which must not reach the next field.
-	p.label.Add(NewFieldData(data))
 	// ^FH applies to the current field only; reset after ^FD/^FV
 	p.fieldHexIndicator = 0
-	return nil
+	return data
 }
 
-func (p *parser) parsePrintQuantity() error {
-	params := p.readParams()
+func (p *parser) parsePrintQuantity(cmd sourceCommand) {
+	params := splitParams(cmd.text)
 	quantity := parseInt(getParam(params, 0), 1)
 	if quantity < 1 {
 		quantity = 1
 	}
 	p.label.SetPrintQuantity(quantity, 0, 0, false)
-	return nil
 }
 
-func (p *parser) parseScalableFont(cmd string) error {
+func (p *parser) parseScalableFont(cmd sourceCommand) {
 	// Get font identifier from command (A0 = Font0, AD = FontD, etc)
 	fontChar := '0'
-	if len(cmd) > 1 {
-		fontChar = rune(cmd[1])
+	if len(cmd.code) > 1 {
+		fontChar = rune(cmd.code[1])
 	}
 
-	params := p.readParams()
+	params := splitParams(cmd.text)
 	orient := OrientationNormal
 	if getParam(params, 0) != "" {
 		orient = Orientation(getParam(params, 0)[0])
@@ -457,11 +604,10 @@ func (p *parser) parseScalableFont(cmd string) error {
 
 	font := Font(fontChar)
 	p.label.Add(NewScalableFont(font, height, width).WithOrientation(orient))
-	return nil
 }
 
-func (p *parser) parseChangeFont() error {
-	params := p.readParams()
+func (p *parser) parseChangeFont(cmd sourceCommand) {
+	params := splitParams(cmd.text)
 	fontChar := '0'
 	if getParam(params, 0) != "" {
 		fontChar = rune(getParam(params, 0)[0])
@@ -470,11 +616,10 @@ func (p *parser) parseChangeFont() error {
 	width := parseInt(getParam(params, 2), 0)
 
 	p.label.Add(NewChangeFont(Font(fontChar), height, width))
-	return nil
 }
 
-func (p *parser) parseFieldBlock() error {
-	params := p.readParams()
+func (p *parser) parseFieldBlock(cmd sourceCommand) {
+	params := splitParams(cmd.text)
 	width := parseInt(getParam(params, 0), 0)
 	maxLines := parseInt(getParam(params, 1), 1)
 	lineSpacing := parseInt(getParam(params, 2), 0)
@@ -490,11 +635,10 @@ func (p *parser) parseFieldBlock() error {
 		WithJustification(justification).
 		WithHangingIndent(hangingIndent)
 	p.label.Add(fb)
-	return nil
 }
 
-func (p *parser) parseTextBlock() error {
-	params := p.readParams()
+func (p *parser) parseTextBlock(cmd sourceCommand) {
+	params := splitParams(cmd.text)
 	var orient Orientation
 	if getParam(params, 0) != "" {
 		orient = Orientation(getParam(params, 0)[0])
@@ -502,72 +646,41 @@ func (p *parser) parseTextBlock() error {
 	width := parseInt(getParam(params, 1), 0)
 	height := parseInt(getParam(params, 2), 0)
 	p.label.Add(NewTextBlock(width, height).WithOrientation(orient))
-	return nil
 }
 
-func (p *parser) parseBarcodeDefault() error {
-	params := p.readParams()
+func (p *parser) parseBarcodeDefault(cmd sourceCommand) {
+	params := splitParams(cmd.text)
 	moduleWidth := parseInt(getParam(params, 0), 2)
 	ratio := parseFloat(getParam(params, 1), 3.0)
 	height := parseInt(getParam(params, 2), 10)
 
 	p.label.Add(NewBarcodeDefault(moduleWidth, ratio, height))
-	return nil
 }
 
 // readBarcodeFieldData consumes an optional ^FH and a ^FD/^FV following a barcode
 // command, returning the (hex-decoded) data.
-func (p *parser) readBarcodeFieldData() (data string, hexIndicator rune, ok bool) {
-	for p.pos < len(p.input) {
-		p.skipWhitespace()
-		if p.pos >= len(p.input) || p.input[p.pos] != '^' {
-			break
-		}
+func (p *parser) readBarcodeFieldData() (data string, hexIndicator byte, ok bool) {
+	for p.next < len(p.commands) {
+		cmd := p.commands[p.next]
 
-		save := p.pos
-		p.pos++
-		cmd := p.readCommandName()
-
-		switch cmd {
+		switch cmd.code {
 		case "FH":
-			// Field Hexadecimal - read the indicator character
-			if p.pos < len(p.input) && p.input[p.pos] != '^' {
-				hexIndicator = rune(p.input[p.pos])
-				p.pos++
-			} else {
-				hexIndicator = '_' // Default
-			}
-			continue
+			p.fieldHexIndicator = fieldHexIndicator(cmd.text)
+			p.next++
 		case "FD", "FV":
-			var rawData strings.Builder
-			for p.pos < len(p.input) {
-				if strings.HasPrefix(p.input[p.pos:], "^FS") {
-					p.pos += 3
-					break
-				}
-				if p.input[p.pos] == '^' {
-					break
-				}
-				rawData.WriteByte(p.input[p.pos])
-				p.pos++
-			}
-			if hexIndicator != 0 {
-				data = decodeHexEscapes(rawData.String(), hexIndicator)
-			} else {
-				data = rawData.String()
-			}
-			return data, hexIndicator, true
+			hexIndicator = p.fieldHexIndicator
+			p.next++
+			return p.fieldData(cmd), hexIndicator, true
 		default:
-			// Not a field command, restore position
-			p.pos = save
-			return "", hexIndicator, false
+			// Not ^FH or field data: leave it for the main loop
+			return "", 0, false
 		}
 	}
-	return "", hexIndicator, false
+	return "", 0, false
 }
 
-func (p *parser) parseBarcodeCode128() error {
-	params := p.readParams()
+func (p *parser) parseBarcodeCode128(cmd sourceCommand) {
+	params := splitParams(cmd.text)
 	orient := OrientationNormal
 	if getParam(params, 0) != "" {
 		orient = Orientation(getParam(params, 0)[0])
@@ -581,27 +694,25 @@ func (p *parser) parseBarcodeCode128() error {
 		mode = Code128Mode(getParam(params, 5)[0])
 	}
 
-	// The data comes from the next ^FH? ^FD/^FV
-	bc := NewBarcodeCode128("", height).
+	// The data comes from the next ^FH? ^FD/^FV. With none there, the
+	// renderer gives the barcode the field data that comes later in its field.
+	data, _, _ := p.readBarcodeFieldData()
+
+	bc := NewBarcodeCode128(data, height).
 		WithOrientation(orient).
 		WithInterpretation(printInterp, interpAbove).
 		WithUCCCheckDigit(checkDigit).
 		WithMode(mode)
 
-	if data, _, ok := p.readBarcodeFieldData(); ok {
-		bc.Data = data
-	}
-
 	p.label.Add(bc)
-	return nil
 }
 
-func (p *parser) parseBarcodeQR() error {
+func (p *parser) parseBarcodeQR(cmd sourceCommand) {
 	// ^BQ command for QR Code
 	// Format: ^BQa,b,c where a=orientation, b=model (1-2), c=magnification (1-10)
 	// Data format: ^FD[error_correction][mode],[data]^FS
 	// e.g., ^FDMA,HelloWorld^FS means Medium error correction, Auto mode, data "HelloWorld"
-	params := p.readParams()
+	params := splitParams(cmd.text)
 	orient := OrientationNormal
 	if getParam(params, 0) != "" {
 		orient = Orientation(getParam(params, 0)[0])
@@ -644,15 +755,14 @@ func (p *parser) parseBarcodeQR() error {
 		WithErrorCorrection(errorCorrection)
 
 	p.label.Add(bc)
-	return nil
 }
 
-func (p *parser) parseBarcodeDataMatrix() error {
+func (p *parser) parseBarcodeDataMatrix(cmd sourceCommand) {
 	// ^BX command for DataMatrix barcode
 	// Format: ^BXa,b,c,d,e,f,g,h where:
 	// a=orientation, b=height (module size), c=quality level,
 	// d=columns, e=rows, f=format ID, g=escape char, h=aspect ratio
-	params := p.readParams()
+	params := splitParams(cmd.text)
 
 	orient := OrientationNormal
 	if getParam(params, 0) != "" {
@@ -682,15 +792,14 @@ func (p *parser) parseBarcodeDataMatrix() error {
 	bc.AspectRatio = aspectRatio
 
 	p.label.Add(bc)
-	return nil
 }
 
-func (p *parser) parseBarcodePDF417() error {
+func (p *parser) parseBarcodePDF417(cmd sourceCommand) {
 	// ^B7 command for PDF417 barcode
 	// Format: ^B7o,h,s,c,r,t where:
 	// o=orientation, h=height, s=security level (0-8),
 	// c=data columns (1-30), r=rows (3-90), t=truncate (Y/N)
-	params := p.readParams()
+	params := splitParams(cmd.text)
 
 	orient := OrientationNormal
 	if getParam(params, 0) != "" {
@@ -716,15 +825,14 @@ func (p *parser) parseBarcodePDF417() error {
 	}
 
 	p.label.Add(bc)
-	return nil
 }
 
-func (p *parser) parseBarcodeAztec() error {
+func (p *parser) parseBarcodeAztec(cmd sourceCommand) {
 	// ^BO command for Aztec barcode
 	// Format: ^BOa,b,c,d,e,f,g where:
 	// a=orientation, b=magnification (1-10), c=extended channel (Y/N),
 	// d=error correction/size, e=menu symbol (Y/N), f=symbols for append, g=ID
-	params := p.readParams()
+	params := splitParams(cmd.text)
 
 	orient := OrientationNormal
 	if getParam(params, 0) != "" {
@@ -748,41 +856,38 @@ func (p *parser) parseBarcodeAztec() error {
 	bc.SymbolID = symbolID
 
 	p.label.Add(bc)
-	return nil
 }
 
-func (p *parser) parseMaxiCode() error {
+func (p *parser) parseMaxiCode(cmd sourceCommand) {
 	// ^BD command for MaxiCode 2D barcode
 	// Format: ^BDm,n,t where m=mode (2-6), n=symbol number, t=total symbols
-	params := p.readParams()
+	params := splitParams(cmd.text)
 	mode := MaxiCodeMode(parseInt(getParam(params, 0), 2))
 	symbolNumber := parseInt(getParam(params, 1), 1)
 	symbolCount := parseInt(getParam(params, 2), 1)
 
 	data, hexIndicator, ok := p.readBarcodeFieldData()
 	if !ok {
-		// Preserve prior behavior: only add MaxiCode when field data is present
-		return nil
+		// A MaxiCode with no field data is not added
+		return
 	}
 
 	mc := NewBarcodeMaxiCode(data, mode).
 		WithStructuredAppend(symbolNumber, symbolCount)
 	if hexIndicator != 0 {
-		mc.WithHexIndicator(hexIndicator)
+		mc.WithHexIndicator(rune(hexIndicator))
 	}
 	p.label.Add(mc)
-	return nil
 }
 
 // decodeHexEscapes converts hex escape sequences to their byte values.
 // For example, with indicator '_': "_1E" becomes ASCII 30 (RS).
-func decodeHexEscapes(data string, indicator rune) string {
+func decodeHexEscapes(data string, indicator byte) string {
 	var result strings.Builder
-	indicatorStr := string(indicator)
 	i := 0
 	for i < len(data) {
 		// Check if we have room for indicator + 2 hex chars (i+3 <= len)
-		if i+3 <= len(data) && string(data[i]) == indicatorStr {
+		if i+3 <= len(data) && data[i] == indicator {
 			// Try to parse next two characters as hex
 			hexStr := data[i+1 : i+3]
 			// Use ParseUint to handle full byte range 0x00-0xFF (ParseInt fails for > 0x7F)
@@ -798,8 +903,8 @@ func decodeHexEscapes(data string, indicator rune) string {
 	return result.String()
 }
 
-func (p *parser) parseGraphicBox() error {
-	params := p.readParams()
+func (p *parser) parseGraphicBox(cmd sourceCommand) {
+	params := splitParams(cmd.text)
 	width := parseInt(getParam(params, 0), 1)
 	height := parseInt(getParam(params, 1), 1)
 	thickness := parseInt(getParam(params, 2), 1)
@@ -813,11 +918,10 @@ func (p *parser) parseGraphicBox() error {
 		WithColor(lineColor).
 		WithCornerRadius(cornerRadius)
 	p.label.Add(gb)
-	return nil
 }
 
-func (p *parser) parseGraphicCircle() error {
-	params := p.readParams()
+func (p *parser) parseGraphicCircle(cmd sourceCommand) {
+	params := splitParams(cmd.text)
 	diameter := parseInt(getParam(params, 0), 1)
 	thickness := parseInt(getParam(params, 1), 1)
 	lineColor := LineColorBlack
@@ -827,11 +931,10 @@ func (p *parser) parseGraphicCircle() error {
 
 	gc := NewGraphicCircle(diameter, thickness).WithColor(lineColor)
 	p.label.Add(gc)
-	return nil
 }
 
-func (p *parser) parseGraphicDiagonalLine() error {
-	params := p.readParams()
+func (p *parser) parseGraphicDiagonalLine(cmd sourceCommand) {
+	params := splitParams(cmd.text)
 	width := parseInt(getParam(params, 0), 1)
 	height := parseInt(getParam(params, 1), 1)
 	thickness := parseInt(getParam(params, 2), 1)
@@ -849,11 +952,10 @@ func (p *parser) parseGraphicDiagonalLine() error {
 		gd.WithLeftLeaning()
 	}
 	p.label.Add(gd)
-	return nil
 }
 
-func (p *parser) parseGraphicEllipse() error {
-	params := p.readParams()
+func (p *parser) parseGraphicEllipse(cmd sourceCommand) {
+	params := splitParams(cmd.text)
 	width := parseInt(getParam(params, 0), 1)
 	height := parseInt(getParam(params, 1), 1)
 	thickness := parseInt(getParam(params, 2), 1)
@@ -864,133 +966,73 @@ func (p *parser) parseGraphicEllipse() error {
 
 	ge := NewGraphicEllipse(width, height, thickness).WithColor(lineColor)
 	p.label.Add(ge)
-	return nil
 }
 
-func (p *parser) parseGraphicField() error {
-	// For binary format, we need to handle parameters specially because binary data
-	// can contain ^ characters. Read the first 4 parameters manually, then handle
-	// the data based on format.
+func (p *parser) parseGraphicField(cmd sourceCommand) {
+	// The header reads the same from the command's own text as it did from
+	// the rest of the input when the command was split off: the command ends
+	// where its data ends.
+	header, dataAt := readGraphicFieldHeader(cmd.text)
+	data := cmd.text[dataAt:]
 
-	// Read format character (A, B, or C)
-	format := GraphicFieldASCII
-	if p.pos < len(p.input) && p.input[p.pos] != ',' {
-		format = GraphicFieldFormat(p.input[p.pos])
-		p.pos++
-	}
-
-	// Skip comma after format
-	if p.pos < len(p.input) && p.input[p.pos] == ',' {
-		p.pos++
-	}
-
-	// Read dataBytes (param 1)
-	dataBytes := p.readIntParam()
-
-	// Skip comma
-	if p.pos < len(p.input) && p.input[p.pos] == ',' {
-		p.pos++
-	}
-
-	// Read totalBytes (param 2)
-	totalBytes := p.readIntParam()
-
-	// Skip comma
-	if p.pos < len(p.input) && p.input[p.pos] == ',' {
-		p.pos++
-	}
-
-	// Read bytesPerRow (param 3)
-	bytesPerRow := p.readIntParam()
-	if bytesPerRow == 0 {
-		bytesPerRow = 1
-	}
-
-	// Skip comma before data
-	if p.pos < len(p.input) && p.input[p.pos] == ',' {
-		p.pos++
-	}
-
-	switch format {
+	switch header.format {
 	case GraphicFieldBinary:
-		// Binary format: read exactly dataBytes of raw binary data
-		if dataBytes <= 0 {
-			return nil
+		// Binary format: exactly dataBytes of raw binary data. What follows
+		// them, up to the next command, is not data.
+		if header.dataBytes <= 0 {
+			return
+		}
+		if len(data) > header.dataBytes {
+			data = data[:header.dataBytes]
 		}
 
-		// USPS Ship writes a line break between the comma and the data. The
-		// break is not data: counted, the data would end short of the next command.
-		for p.pos+dataBytes < len(p.input) && (p.input[p.pos] == '\r' || p.input[p.pos] == '\n') && p.input[p.pos+dataBytes] != '^' {
-			p.pos++
-		}
-
-		// Read the binary data directly - do NOT stop at ^ or any other character
-		binaryData := make([]byte, 0, dataBytes)
-		for p.pos < len(p.input) && len(binaryData) < dataBytes {
-			binaryData = append(binaryData, p.input[p.pos])
-			p.pos++
-		}
-
-		// Skip ^FS if present
-		if p.pos < len(p.input) && strings.HasPrefix(p.input[p.pos:], "^FS") {
-			p.pos += 3
-		}
-
-		if len(binaryData) > 0 {
-			gf := NewGraphicFieldBinary(bytesPerRow, binaryData)
-			if totalBytes > 0 {
-				gf.TotalBytes = totalBytes
+		if data != "" {
+			gf := NewGraphicFieldBinary(header.bytesPerRow, []byte(data))
+			if header.totalBytes > 0 {
+				gf.TotalBytes = header.totalBytes
 			}
 			p.label.Add(gf)
 		}
 
 	case GraphicFieldASCII:
-		// ASCII format: read ALL characters until ^FS or next command (preserve
-		// compression count letters, ',', '!', ':', and Z64/B64 envelopes).
-		var raw strings.Builder
-		for p.pos < len(p.input) {
-			if strings.HasPrefix(p.input[p.pos:], "^FS") {
-				p.pos += 3
-				break
-			}
-			if p.input[p.pos] == '^' {
-				break
-			}
-			raw.WriteByte(p.input[p.pos])
-			p.pos++
-		}
-
-		rawData := raw.String()
-		if rawData == "" {
-			return nil
+		// ASCII format: ALL characters up to the next command (compression
+		// count letters, ',', '!', ':', and Z64/B64 envelopes).
+		if data == "" {
+			return
 		}
 
 		// Handle :Z64: / :B64: envelopes (base64 [+ zlib] → expand to hex)
-		if hex, ok := decompressZ64OrB64(rawData); ok {
-			gf := NewGraphicFieldASCII(bytesPerRow, hex)
-			if totalBytes > 0 {
-				gf.TotalBytes = totalBytes
-				gf.DataBytes = dataBytes
+		if hex, ok := decompressZ64OrB64(data); ok {
+			gf := NewGraphicFieldASCII(header.bytesPerRow, hex)
+			if header.totalBytes > 0 {
+				gf.TotalBytes = header.totalBytes
+				gf.DataBytes = header.dataBytes
 			}
 			p.label.Add(gf)
-			return nil
+			return
 		}
 
 		// Decompress Zebra alternative ASCII compression to plain hex
-		hex := decompressGraphicFieldASCII(rawData, bytesPerRow)
+		hex := decompressGraphicFieldASCII(data, header.bytesPerRow)
 		if hex == "" {
-			return nil
+			return
 		}
-		gf := NewGraphicFieldASCII(bytesPerRow, hex)
-		if totalBytes > 0 {
-			gf.TotalBytes = totalBytes
-			gf.DataBytes = dataBytes
+		gf := NewGraphicFieldASCII(header.bytesPerRow, hex)
+		if header.totalBytes > 0 {
+			gf.TotalBytes = header.totalBytes
+			gf.DataBytes = header.dataBytes
 		}
 		p.label.Add(gf)
 	}
-
-	return nil
 }
+
+const hexDigits = "0123456789ABCDEF"
+
+// maxGraphicFieldBytes is the most graphic data the parser decompresses one
+// ^GF field to. A few bytes of compressed data can claim any size, so the
+// data is cut here. No label comes near it: a graphic that covers a 4 by 6
+// inch label at 600 dpi is about 1 MB.
+const maxGraphicFieldBytes = 16 << 20
 
 // decompressZ64OrB64 expands a :Z64: or :B64: graphic-field envelope to plain hex.
 // Format: :Z64:<base64>:<crc> (zlib-inflated) or :B64:<base64>:<crc> (raw).
@@ -1031,7 +1073,7 @@ func decompressZ64OrB64(data string) (hex string, ok bool) {
 		if err != nil {
 			return "", false
 		}
-		binary, err = io.ReadAll(zr)
+		binary, err = io.ReadAll(io.LimitReader(zr, maxGraphicFieldBytes))
 		_ = zr.Close()
 		if err != nil {
 			return "", false
@@ -1040,7 +1082,6 @@ func decompressZ64OrB64(data string) (hex string, ok bool) {
 		binary = decoded
 	}
 
-	const hexDigits = "0123456789ABCDEF"
 	var sb strings.Builder
 	sb.Grow(len(binary) * 2)
 	for _, b := range binary {
@@ -1066,20 +1107,27 @@ func decompressGraphicFieldASCII(data string, bytesPerRow int) string {
 	if bytesPerRow <= 0 {
 		bytesPerRow = 1
 	}
-	rowLen := bytesPerRow * 2
+	rowLen := min(bytesPerRow, maxGraphicFieldBytes) * 2
+	maxLen := maxGraphicFieldBytes * 2
 
 	var out strings.Builder
-	out.Grow(len(data) * 2)
+	out.Grow(min(len(data)*2, maxLen))
 
-	row := make([]byte, 0, rowLen)
+	// write adds hex digits to the output, up to the limit. Each loop below
+	// stops when the output is full.
+	write := func(digits []byte) {
+		out.Write(digits[:min(len(digits), maxLen-out.Len())])
+	}
+
+	var row []byte
 	var prevRow []byte
 	count := 0
 
 	emitNibble := func(ch byte, n int) {
-		for i := 0; i < n; i++ {
+		for i := 0; i < n && out.Len() < maxLen; i++ {
 			row = append(row, ch)
 			if len(row) == rowLen {
-				out.Write(row)
+				write(row)
 				prevRow = append(prevRow[:0], row...)
 				row = row[:0]
 			}
@@ -1095,13 +1143,13 @@ func decompressGraphicFieldASCII(data string, bytesPerRow int) string {
 		for i := 0; i < need; i++ {
 			row = append(row, fill)
 		}
-		out.Write(row)
+		write(row)
 		prevRow = append(prevRow[:0], row...)
 		row = row[:0]
 		count = 0
 	}
 
-	for i := 0; i < len(data); i++ {
+	for i := 0; i < len(data) && out.Len() < maxLen; i++ {
 		ch := data[i]
 		switch {
 		case ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n':
@@ -1111,7 +1159,7 @@ func decompressGraphicFieldASCII(data string, bytesPerRow int) string {
 			if n == 0 {
 				n = 1
 			}
-			// Preserve original case so plain hex stays byte-identical to prior parsing.
+			// Hex digits keep their case.
 			emitNibble(ch, n)
 			count = 0
 		case ch >= 'G' && ch <= 'Z':
@@ -1123,17 +1171,15 @@ func decompressGraphicFieldASCII(data string, bytesPerRow int) string {
 		case ch == '!':
 			fillRest('F')
 		case ch == ':':
-			pr := prevRow
-			if pr == nil {
-				pr = bytes.Repeat([]byte{'0'}, rowLen)
+			if prevRow == nil {
+				prevRow = bytes.Repeat([]byte{'0'}, rowLen)
 			}
 			n := count
 			if n == 0 {
 				n = 1
 			}
-			for j := 0; j < n; j++ {
-				out.Write(pr)
-				prevRow = append(prevRow[:0], pr...)
+			for j := 0; j < n && out.Len() < maxLen; j++ {
+				write(prevRow)
 			}
 			row = row[:0]
 			count = 0
@@ -1143,75 +1189,52 @@ func decompressGraphicFieldASCII(data string, bytesPerRow int) string {
 	}
 
 	// Append any incomplete trailing row
-	if len(row) > 0 {
-		out.Write(row)
-	}
+	write(row)
 
 	return out.String()
 }
 
-func (p *parser) parsePrintOrientation() error {
-	params := p.readParams()
+func (p *parser) parsePrintOrientation(cmd sourceCommand) {
+	params := splitParams(cmd.text)
 	if getParam(params, 0) != "" {
 		orient := PrintOrientation(getParam(params, 0)[0])
 		p.label.SetPrintOrientation(orient)
 	}
-	return nil
 }
 
-func (p *parser) parsePrintWidth() error {
-	params := p.readParams()
+func (p *parser) parsePrintWidth(cmd sourceCommand) {
+	params := splitParams(cmd.text)
 	width := parseInt(getParam(params, 0), 0)
 	if width > 0 {
-		// Set width on label (we need a way to set just width)
-		// For now, use a reasonable default height
 		p.label.SetSizeDots(width, p.label.Height())
 	}
-	return nil
 }
 
-func (p *parser) parseLabelLength() error {
-	params := p.readParams()
+func (p *parser) parseLabelLength(cmd sourceCommand) {
+	params := splitParams(cmd.text)
 	length := parseInt(getParam(params, 0), 0)
 	if length > 0 {
 		p.label.SetSizeDots(p.label.Width(), length)
 	}
-	return nil
 }
 
-func (p *parser) parseLabelHome() error {
-	params := p.readParams()
+func (p *parser) parseLabelHome(cmd sourceCommand) {
+	params := splitParams(cmd.text)
 	x := parseInt(getParam(params, 0), 0)
 	y := parseInt(getParam(params, 1), 0)
 	p.label.SetHomeDots(x, y)
-	return nil
 }
 
-func (p *parser) parseCharacterSet() error {
-	params := p.readParams()
+func (p *parser) parseCharacterSet(cmd sourceCommand) {
+	params := splitParams(cmd.text)
 	charSet := parseInt(getParam(params, 0), 0)
 	p.label.Add(NewCharacterSet(charSet))
-	return nil
 }
 
-func (p *parser) parseComment() error {
-	// Read until ^FS or next ^
-	comment := ""
-	for p.pos < len(p.input) {
-		if strings.HasPrefix(p.input[p.pos:], "^FS") {
-			p.pos += 3
-			break
-		}
-		if p.input[p.pos] == '^' {
-			break
-		}
-		comment += string(p.input[p.pos])
-		p.pos++
+func (p *parser) parseComment(cmd sourceCommand) {
+	if cmd.text != "" {
+		p.label.Add(NewComment(cmd.text))
 	}
-	if comment != "" {
-		p.label.Add(NewComment(comment))
-	}
-	return nil
 }
 
 func getParam(params []string, index int) string {

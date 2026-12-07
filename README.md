@@ -221,8 +221,17 @@ if err != nil {
     log.Fatal(err)
 }
 
-// Work with the parsed label
+// Work with the parsed label. A parsed label writes its source back.
 fmt.Printf("Label has %d commands\n", len(label.Commands()))
+for _, field := range label.Fields() {
+    fmt.Println(field.Data)
+}
+if err := label.SetFieldData(0, "New name"); err != nil {
+    log.Fatal(err)
+}
+
+// After Add, SetSize, or a change to a command value alters the
+// label, ZPL generates its text from the commands.
 
 // For multi-page ZPL (multiple ^XA...^XZ blocks), use ParseAll:
 labels, err := zpl.ParseAll(multiPageZPL)

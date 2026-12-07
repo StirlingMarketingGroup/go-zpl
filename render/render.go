@@ -331,6 +331,7 @@ func (c *canvas) processCommand(cmd zpl.Command) error { //nolint:unparam // Err
 		} else {
 			c.drawText(v.Data)
 		}
+		c.endField()
 
 	case *zpl.FieldReverse:
 		c.fieldReverse = true
@@ -340,19 +341,19 @@ func (c *canvas) processCommand(cmd zpl.Command) error { //nolint:unparam // Err
 
 	case *zpl.GraphicBox:
 		c.drawBox(v)
-		c.fieldReverse = false // Reset after drawing
+		c.endField()
 
 	case *zpl.GraphicCircle:
 		c.drawCircle(v)
-		c.fieldReverse = false // Reset after drawing
+		c.endField()
 
 	case *zpl.GraphicDiagonalLine:
 		c.drawDiagonalLine(v)
-		c.fieldReverse = false // Reset after drawing
+		c.endField()
 
 	case *zpl.GraphicEllipse:
 		c.drawEllipse(v)
-		c.fieldReverse = false // Reset after drawing
+		c.endField()
 
 	case *zpl.BarcodeDefault:
 		c.setBarcodeDefault(v)
@@ -361,32 +362,39 @@ func (c *canvas) processCommand(cmd zpl.Command) error { //nolint:unparam // Err
 		// If barcode has data, draw immediately; otherwise wait for ^FD
 		if v.Data != "" {
 			c.drawBarcode128(v, c.barcodeModuleWidth)
+			c.endField()
 		} else {
 			c.pendingBarcode = v
 		}
 
 	case *zpl.GraphicField:
 		c.drawGraphicField(v)
+		c.endField()
 
 	case *zpl.BarcodeMaxiCode:
 		c.drawMaxiCode(v)
+		c.endField()
 
 	case *zpl.BarcodeQR:
 		c.drawQRCode(v)
+		c.endField()
 
 	case *zpl.BarcodeDataMatrix:
 		c.drawDataMatrix(v)
+		c.endField()
 
 	case *zpl.BarcodePDF417:
 		// If barcode has data, draw immediately; otherwise wait for ^FD
 		if v.Data != "" {
 			c.drawPDF417(v)
+			c.endField()
 		} else {
 			c.pendingBarcode = v
 		}
 
 	case *zpl.BarcodeAztec:
 		c.drawAztec(v)
+		c.endField()
 
 	// Ignore commands we don't render
 	case *zpl.Comment:
@@ -407,23 +415,26 @@ func (c *canvas) processCommand(cmd zpl.Command) error { //nolint:unparam // Err
 
 // drawPendingBarcode renders a pending barcode with the given data.
 func (c *canvas) drawPendingBarcode(data string) {
-	if c.pendingBarcode == nil {
-		return
-	}
-
+	// The barcode belongs to the label, so the data goes into a copy.
 	switch bc := c.pendingBarcode.(type) {
 	case *zpl.BarcodeCode128:
-		bc.Data = data
-		c.drawBarcode128(bc, c.barcodeModuleWidth)
+		withData := *bc
+		withData.Data = data
+		c.drawBarcode128(&withData, c.barcodeModuleWidth)
 	case *zpl.BarcodePDF417:
-		bc.Data = data
-		c.drawPDF417(bc)
+		withData := *bc
+		withData.Data = data
+		c.drawPDF417(&withData)
 	}
 
-	// Clear pending barcode
 	c.pendingBarcode = nil
-	// ^FB applies to a single field, clear after consuming ^FD for barcode
+}
+
+// endField clears what applies to a single field, ^FB and ^FR, once that
+// field is drawn.
+func (c *canvas) endField() {
 	c.fieldBlock = nil
+	c.fieldReverse = false
 }
 
 // decodeFieldText maps field bytes to characters for the current ^CI set.
@@ -446,8 +457,6 @@ func decodeFieldText(text string, charSet int) string {
 // drawText renders text at the current position using the current font settings.
 func (c *canvas) drawText(text string) {
 	if c.fontMgr == nil || text == "" {
-		c.fieldReverse = false
-		c.fieldBlock = nil
 		return
 	}
 
@@ -505,8 +514,6 @@ func (c *canvas) drawText(text string) {
 	}
 
 	c.fontMgr.drawText(c.img, text, x, y, c.currentFont, height, c.fontWidth, orient, c.fieldReverse, c.useBaseline)
-	c.fieldReverse = false
-	c.fieldBlock = nil
 }
 
 // drawFieldBlock lays out a ^FB once, then maps each line into the field orientation.
@@ -563,9 +570,6 @@ func (c *canvas) drawFieldBlock(text string, block *zpl.FieldBlock, orient zpl.O
 		}
 		c.fontMgr.drawText(c.img, line, lx, ly, c.currentFont, height, c.fontWidth, orient, c.fieldReverse, c.useBaseline)
 	}
-
-	c.fieldReverse = false
-	c.fieldBlock = nil
 }
 
 // drawTextBlock lays out a ^TB the way a Zebra ZP 450 prints it: lines sit
@@ -620,9 +624,6 @@ func (c *canvas) drawTextBlock(text string, block *zpl.TextBlock, orient zpl.Ori
 		}
 		c.fontMgr.drawText(clipped, line, lx, ly, c.currentFont, height, c.fontWidth, orient, c.fieldReverse, false)
 	}
-
-	c.fieldReverse = false
-	c.fieldBlock = nil
 }
 
 // layoutFieldBlockLines splits text on ZPL \& hard breaks and word-wraps each

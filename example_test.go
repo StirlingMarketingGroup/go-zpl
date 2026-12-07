@@ -84,6 +84,25 @@ func ExampleLabel_Add() {
 	// ^XZ
 }
 
+// ExampleLabel_SetFieldData lists fields and replaces one field's data.
+func ExampleLabel_SetFieldData() {
+	src := "^XA^FO50,50^A0N,30,30^FDHello^FS^XZ"
+	label, err := zpl.Parse(src)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Println(label.Fields()[0].Data)
+	if err := label.SetFieldData(0, "World"); err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Println(label.ZPL())
+	// Output:
+	// Hello
+	// ^XA^FO50,50^A0N,30,30^FDWorld^FS^XZ
+}
+
 // ExampleParse parses a ZPL string into a Label.
 func ExampleParse() {
 	src := `^XA

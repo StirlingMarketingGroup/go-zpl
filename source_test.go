@@ -566,6 +566,13 @@ func TestInsertField(t *testing.T) {
 			want:  "^XA^CC!!CT+!FO0,0!FDA!FS!FO8,9!GFA,2,2,1,FF+HI!FS!XZ",
 		},
 		{
+			name:  "data that holds the tilde in force",
+			src:   "^XA^CC!!CT+!FO0,0!FDA!FS!XZ",
+			index: 1,
+			cmds:  []Command{NewFieldOrigin(1, 2), NewFieldData("Dock + 4")},
+			want:  "^XA^CC!!CT+!FO0,0!FDA!FS!FO1,2!FDDock + 4!FS!XZ",
+		},
+		{
 			name:  "block with no ^XZ after a prefix change",
 			src:   "^XA^FO0,0^FDA^FS^CC!",
 			index: 1,
@@ -743,8 +750,12 @@ func FuzzEditFields(f *testing.F) {
 	f.Add("^XA^FO0,0^FDA^FS^CC", "x", 1)                              // a ^CC with no character yet
 	f.Add("^XA^A^FS^A^FS^FD0^FS\r\r", "x", 2)                         // a line break that stays behind
 	f.Add("^XA^FX heading^FO0,0^FDA^FS~CC!!FO0,10!FDB!FS!XZ", "x", 0) // a comment before the field, a control command after it
+	f.Add("^XA^CC!!CT+!FO0,0!FDA!FS!XZ", "Dock + 4", 1)               // data that holds the tilde in force
+	f.Add("^XA^CC!!CT+!FO0,0!FDA!FS!XZ", "Dock 4!", 1)                // data that holds the caret in force
 	f.Fuzz(func(t *testing.T, src, data string, index int) {
-		for n, label := range mustParseAll(t, src) {
+		// Each edit starts from its own parse of the labels.
+		labels, forDelete, forInsert := mustParseAll(t, src), mustParseAll(t, src), mustParseAll(t, src)
+		for n, label := range labels {
 			before, part := label.Fields(), label.ZPL()
 			if index < 0 || index > len(before) {
 				continue
@@ -767,7 +778,7 @@ func FuzzEditFields(f *testing.F) {
 					}
 				}
 
-				label = mustParseAll(t, src)[n]
+				label = forDelete[n]
 				if err := label.DeleteField(index); err != nil {
 					t.Fatalf("DeleteField(%d) on %q: %v", index, part, err)
 				}
@@ -775,7 +786,7 @@ func FuzzEditFields(f *testing.F) {
 				// the field before. Every other field keeps its exact text.
 				want, after := slices.Delete(slices.Clone(before), index, index+1), label.Fields()
 				if index > 0 && len(after) == len(want) {
-					if grown, ok := strings.CutPrefix(after[index-1].ZPL, want[index-1].ZPL); ok && strings.TrimSpace(grown) == "" {
+					if grown, ok := strings.CutPrefix(after[index-1].ZPL, want[index-1].ZPL); ok && strings.Trim(grown, " \t\r\n") == "" {
 						want[index-1].ZPL = after[index-1].ZPL
 					}
 				}
@@ -784,20 +795,28 @@ func FuzzEditFields(f *testing.F) {
 				}
 			}
 
-			label = mustParseAll(t, src)[n]
-			if err := label.InsertField(index, NewFieldOrigin(1, 2), NewFieldData("x")); err != nil {
+			// A command is written with ^, so data that holds one is no data
+			// to insert.
+			inserted := data
+			if strings.Contains(inserted, "^") {
+				inserted = "x"
+			}
+			label = forInsert[n]
+			if err := label.InsertField(index, NewFieldOrigin(1, 2), NewFieldData(inserted)); err != nil {
 				if label.ZPL() != part {
-					t.Fatalf("InsertField(%d) on %q failed with %v and left %q", index, part, err, label.ZPL())
+					t.Fatalf("InsertField(%d, %q) on %q failed with %v and left %q", index, inserted, part, err, label.ZPL())
 				}
 				continue
 			}
 			after := label.Fields()
 			if len(after) != len(before)+1 || !slices.Equal(slices.Delete(slices.Clone(after), index, index+1), before) {
-				t.Fatalf("InsertField(%d) on %q left %q", index, part, label.ZPL())
+				t.Fatalf("InsertField(%d, %q) on %q left %q", index, inserted, part, label.ZPL())
 			}
 			// The new field reads as it was written, but for its three prefixes.
-			if field := after[index]; field.Data != "x" || len(field.ZPL) != 13 || field.ZPL[1:6] != "FO1,2" || field.ZPL[7:10] != "FDx" || field.ZPL[11:] != "FS" {
-				t.Fatalf("InsertField(%d) on %q wrote the field as %q", index, part, field.ZPL)
+			field := after[index]
+			caret := field.ZPL[:1]
+			if want := caret + "FO1,2" + caret + "FD" + inserted + caret + "FS"; field.ZPL != want || field.Data != inserted {
+				t.Fatalf("InsertField(%d, %q) on %q wrote the field as %q with data %q", index, inserted, part, field.ZPL, field.Data)
 			}
 		}
 	})

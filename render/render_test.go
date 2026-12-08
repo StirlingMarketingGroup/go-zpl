@@ -822,8 +822,8 @@ func TestRenderLeavesParsedLabelUnchanged(t *testing.T) {
 		name string
 		src  string
 	}{
-		{name: "barcode takes its data from a ^FD after another field command", src: "^XA^MD30^FO20,20^BCN,60^FN1^FD12345^FS^XZ"},
-		{name: "PDF417 takes its data from a ^FD after another field command", src: "^XA^MD30^FO20,20^B7N,5,2^FN1^FD12345^FS^XZ"},
+		{name: "barcode takes its data from a ^FD after a graphic", src: "^XA^MD30^FO20,20^BCN,60^GB1,1,1^FD12345^FS^XZ"},
+		{name: "PDF417 takes its data from a ^FD after a graphic", src: "^XA^MD30^FO20,20^B7N,5,2^GB1,1,1^FD12345^FS^XZ"},
 		{name: "blank barcode before a text field", src: "^XA^MD30^FO20,20^BCN,60^FD^FS^FO20,120^FDName^FS^XZ"},
 	}
 	for _, tt := range tests {
@@ -889,7 +889,7 @@ func TestFieldLeavesNextFieldAlone(t *testing.T) {
 		{name: "reverse Aztec code", field: "^FO10,10^FR^BON,3^FD123^FS"},
 		{name: "field block before a barcode", field: "^FO10,10^FB20,1^BCN,50,N^FD123^FS"},
 		{name: "field block before a barcode with ^BY before its ^FD", field: "^FO10,10^FB20,1^BCN,50,N^BY2^FD123^FS^BY2"},
-		{name: "field block before a barcode that takes a later ^FD", field: "^FO10,10^FB20,1^BCN,50,N^FN1^FD123^FS"},
+		{name: "field block before the ^FD of a barcode that waits for it", field: "^FO10,10^BCN,50,N^GB1,1,1^FB20,1^FD123^FS"},
 		{name: "reverse graphic", field: "^FO10,10^FR^GFA,2,2,1,FFFF^FS"},
 		{name: "reverse box", field: "^FO10,10^FR^GB40,40,4^FS"},
 		{name: "reverse text", field: "^FO10,10^FR^FDAbove^FS"},

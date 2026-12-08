@@ -723,9 +723,9 @@ func (p *parser) parseBarcodeDefault(cmd sourceCommand) {
 
 // readBarcodeFieldData takes the data of the barcode command just read: the
 // next ^FD or ^FV of its field, hex-decoded when a ^FH comes before it. It
-// also returns that ^FH's indicator. A command on the way that is no part of
-// the field, such as ^BY or a comment, takes effect before the barcode.
-// Another field command but ^FH, or the end of the field, ends the search,
+// also returns that ^FH's indicator. A command on the way, such as ^BY, ^FR
+// or a comment, takes effect before the barcode. Another barcode or a
+// graphic, which draws for itself, or the end of the field, ends the search
 // and is left for the main loop.
 func (p *parser) readBarcodeFieldData() (data string, hexIndicator byte, ok bool) {
 	for p.next < len(p.commands) {
@@ -735,7 +735,9 @@ func (p *parser) readBarcodeFieldData() (data string, hexIndicator byte, ok bool
 		case cmd.code == "FD", cmd.code == "FV":
 			p.next++
 			return fieldData(cmd), cmd.hexIndicator, true
-		case cmd.code != "FH" && isFieldCommand(cmd.code), cmd.code == "FS", cmd.code == "XA", cmd.code == "XZ":
+		// The end of the field, another barcode (^BY is none) or a graphic.
+		case cmd.code == "FS", cmd.code == "XA", cmd.code == "XZ",
+			isFieldCommand(cmd.code) && (cmd.code[0] == 'B' || cmd.code[0] == 'G'):
 			return "", 0, false
 		}
 		p.next++
@@ -759,9 +761,9 @@ func (p *parser) parseBarcodeCode128(cmd sourceCommand) {
 		mode = Code128Mode(getParam(params, 5)[0])
 	}
 
-	// The data is the next ^FD or ^FV of the field. When another field
-	// command comes first, the barcode has no data here, and the renderer
-	// gives it the field's data.
+	// The data is the next ^FD or ^FV of the field. When another barcode or a
+	// graphic comes first, the barcode has no data here, and the renderer
+	// gives it the ^FD that is left in the field, if there is one.
 	data, _, _ := p.readBarcodeFieldData()
 
 	bc := NewBarcodeCode128(data, height).

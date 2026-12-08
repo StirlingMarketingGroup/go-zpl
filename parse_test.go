@@ -138,8 +138,7 @@ func TestParseWithoutPrintableBlock(t *testing.T) {
 	}
 }
 
-// A ^FH stays in force past a command that is no part of the field, until the
-// field's data.
+// A ^FH stays in force past another command, until the field's data.
 func TestFieldHexStaysInForce(t *testing.T) {
 	label := mustParse(t, "^XA^BC^FH_^BY2^FD_41^FS^XZ")
 	want := []string{"BarcodeDefault", "BarcodeCode128:A"}
@@ -148,8 +147,8 @@ func TestFieldHexStaysInForce(t *testing.T) {
 	}
 }
 
-// A barcode takes the next ^FD of its field. A command on the way that is no
-// part of the field takes effect before the barcode, as it does in the twin.
+// A barcode takes the next ^FD of its field. A command on the way takes
+// effect before the barcode, as it does in the twin.
 func TestBarcodeFieldDataAfterOtherCommands(t *testing.T) {
 	tests := []struct {
 		name string
@@ -191,6 +190,11 @@ func TestBarcodeFieldDataAfterOtherCommands(t *testing.T) {
 			src:  "^XA^FO0,0^BQN,2,4^CC!!FDMA,PAR^CEL!FS!XZ",
 			twin: "^XA^FO0,0^BQN,2,4^FH^FDMA,PAR_5ECEL^FS^XZ",
 		},
+		{
+			name: "field commands on the way",
+			src:  "^XA^FO0,0^BQN,2,4^FR^FN1^FO5,5^FDMA,PARCEL^FS^XZ",
+			twin: "^XA^FO0,0^FR^FO5,5^BQN,2,4^FDMA,PARCEL^FS^XZ",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -200,12 +204,16 @@ func TestBarcodeFieldDataAfterOtherCommands(t *testing.T) {
 		})
 	}
 
-	// Another field command ends the search, and the barcode has no data of
-	// its own: the renderer gives it the field's data.
-	label := mustParse(t, "^XA^FO0,0^BCN,50^FR^FD123^FS^XZ")
-	want := []string{"FieldOrigin", "BarcodeCode128:", "FieldReverse", "FieldData:123"}
-	if got := commandKinds(label); !slices.Equal(got, want) {
-		t.Errorf("commands %q, want %q", got, want)
+	// A graphic or another barcode ends the search, and the first barcode has
+	// no data of its own. After a graphic the ^FD is left in the field; after
+	// another barcode, that one takes it.
+	for src, want := range map[string][]string{
+		"^XA^FO0,0^BCN,50^GB9,9,2^FD123^FS^XZ": {"FieldOrigin", "BarcodeCode128:", "GraphicBox", "FieldData:123"},
+		"^XA^FO0,0^BCN,50^BCN,60^FD123^FS^XZ":  {"FieldOrigin", "BarcodeCode128:", "BarcodeCode128:123"},
+	} {
+		if got := commandKinds(mustParse(t, src)); !slices.Equal(got, want) {
+			t.Errorf("%s: commands %q, want %q", src, got, want)
+		}
 	}
 }
 

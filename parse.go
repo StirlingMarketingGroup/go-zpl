@@ -14,6 +14,8 @@ import (
 // commands. For ZPL with several labels, use ParseAll: Parse keeps only the
 // first label's part of zpl, or all of zpl when no block prints.
 //
+// Parse leaves out a command it does not know, and reports no error for it.
+//
 // ^CC and ^CT change the characters a command starts with. Parse reads every
 // command after them with the new ones. Text generated from a label's
 // commands is always written with ^ and ~.
@@ -23,7 +25,7 @@ import (
 // text. This holds for as long as the label's commands generate the text they
 // generated when it was parsed. After a builder method (Add, SetSize, and the
 // rest) or a change to a command value alters that text, ZPL generates it
-// from the commands and the edit methods refuse the label.
+// from the commands and the edit methods return an error.
 func Parse(zpl string) (*Label, error) {
 	labels, err := ParseAll(zpl)
 	if err != nil {
@@ -52,6 +54,8 @@ func Parse(zpl string) (*Label, error) {
 // ParseAll reads every ^XA...^XZ block that prints, in order. A block prints
 // when it holds something this package draws. The other blocks, such as a
 // setup-only block, are skipped. A final block missing its ^XZ is kept.
+// ParseAll leaves out a command it does not know, and reports no error for
+// it.
 //
 // Each label keeps its part of zpl, so when at least one block prints, the
 // ZPL of the returned labels, joined, equals zpl. A label's part ends with

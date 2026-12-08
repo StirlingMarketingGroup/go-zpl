@@ -4,26 +4,30 @@ import (
 	"strings"
 )
 
-// EscapeFieldData escapes special ZPL characters in field data.
-// This prevents ZPL injection when using untrusted input.
-//
-// The following characters are escaped:
-//   - ^ (caret) - ZPL command prefix
-//   - ~ (tilde) - ZPL control command prefix
-//
-// Use this function when building field data from user input:
+// EscapeFieldData replaces each ^ in s with _5E and each ~ with _7E, so that
+// untrusted text in the field data of a built label cannot start a ZPL
+// command:
 //
 //	label.TextField(x, y, zpl.Font0, 30, 30, zpl.EscapeFieldData(userInput))
+//
+// The replacements are ^FH hex escapes. A printer turns them back into ^ and
+// ~ only in a field that has a ^FH command with the default indicator, _.
+// There it also decodes every other _ followed by two hex digits: "_41"
+// prints as "A". No command in this package writes ^FH for a text field, so
+// in a built label the replacements print as written: "a^b" prints as
+// "a_5Eb".
+//
+// To change the data of a parsed field, use [Label.SetFieldData]. It writes
+// the escapes that the field's own ^FH takes, and returns an error for a ^ in
+// a field that has no ^FH.
 func EscapeFieldData(s string) string {
-	// Replace ^ and ~ with their safe representations
-	// Using underscore prefix convention (similar to hex mode)
 	s = strings.ReplaceAll(s, "^", "_5E")
 	s = strings.ReplaceAll(s, "~", "_7E")
 	return s
 }
 
-// MustEscapeFieldData returns true if the string contains characters
-// that should be escaped before use in ZPL field data.
+// MustEscapeFieldData reports whether s holds a ^ or a ~, the characters
+// [EscapeFieldData] replaces. Despite its name, it does not panic.
 func MustEscapeFieldData(s string) bool {
 	return strings.ContainsAny(s, "^~")
 }

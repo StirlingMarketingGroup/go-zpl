@@ -33,7 +33,8 @@ type Label struct {
 	parsed *parsedSource
 }
 
-// NewLabel creates a new empty label with default settings.
+// NewLabel returns an empty label set to 203 DPI, normal print orientation
+// and one copy.
 func NewLabel() *Label {
 	return &Label{
 		commands:         make([]Command, 0),
@@ -43,13 +44,16 @@ func NewLabel() *Label {
 	}
 }
 
-// SetDPI sets the printer DPI for unit conversions.
+// SetDPI sets the printer resolution that unit conversion uses. The default
+// is [DPI203]. SetDPI does not change a size or a position that is already
+// set, so call it before [Label.SetSize], [Label.SetHome] and the At helpers.
 func (l *Label) SetDPI(dpi DPI) *Label {
 	l.dpi = dpi
 	return l
 }
 
-// SetSize sets the label dimensions.
+// SetSize sets the label's width and height. It converts them to dots with
+// the DPI set when it is called.
 func (l *Label) SetSize(width, height float64, unit Unit) *Label {
 	l.widthDots = ToDots(width, unit, l.dpi)
 	l.heightDots = ToDots(height, unit, l.dpi)
@@ -63,7 +67,8 @@ func (l *Label) SetSizeDots(width, height int) *Label {
 	return l
 }
 
-// SetHome sets the label home position (^LH).
+// SetHome sets the label home position (^LH). It converts x and y to dots
+// with the DPI set when it is called.
 func (l *Label) SetHome(x, y float64, unit Unit) *Label {
 	l.homeX = ToDots(x, unit, l.dpi)
 	l.homeY = ToDots(y, unit, l.dpi)
@@ -83,11 +88,13 @@ func (l *Label) SetPrintOrientation(orientation PrintOrientation) *Label {
 	return l
 }
 
-// SetPrintQuantity sets the print quantity (^PQ).
-// quantity: total number of labels to print
-// pauseAndCut: pause and cut after this many labels (0 = no pause)
-// replicates: number of replicates of each serial number
-// overridePause: override pause count ('Y' or 'N')
+// SetPrintQuantity sets the print quantity (^PQ):
+//
+//   - quantity is the total number of labels to print.
+//   - pauseAndCut is the number of labels the printer prints before it
+//     pauses and cuts. Zero means no pause.
+//   - replicates is the number of copies of each serial number.
+//   - When overridePause is true, the printer cuts without pausing.
 func (l *Label) SetPrintQuantity(quantity, pauseAndCut, replicates int, overridePause bool) *Label {
 	l.printQuantity = quantity
 	l.pauseAndCut = pauseAndCut
@@ -151,16 +158,20 @@ func (l *Label) PrintQuantity() int {
 	return l.printQuantity
 }
 
-// Commands returns a copy of the label's commands.
+// Commands returns the label's commands in a new slice. The slice is the
+// caller's to change. The commands in it are the label's own: setting a field
+// of one changes the label.
 func (l *Label) Commands() []Command {
 	result := make([]Command, len(l.commands))
 	copy(result, l.commands)
 	return result
 }
 
-// HasDrawableContent reports whether the label contains any command that produces ink.
-// State-only commands (font changes, field origin, field block, comments, etc.) are not
-// considered drawable. Setup-only ^XA…^XZ blocks without fields return false.
+// HasDrawableContent reports whether the label holds a graphic, field data
+// that is not empty, or a Code 128, QR, DataMatrix, PDF417, Aztec or MaxiCode
+// barcode with data. A command that only sets state, such as a font, a field
+// origin or a comment, does not count. [ParseAll] returns only the blocks for
+// which HasDrawableContent is true.
 func (l *Label) HasDrawableContent() bool {
 	if l == nil {
 		return false

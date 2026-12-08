@@ -8,7 +8,7 @@ import (
 // FieldOrigin represents a ^FO command for positioning fields.
 type FieldOrigin struct {
 	X, Y          int
-	Justification Justification // Z = use default
+	Justification Justification // JustifyLeft or JustifyRight; zero leaves the z parameter out
 }
 
 // NewFieldOrigin creates a new field origin command.
@@ -35,6 +35,9 @@ func (f *FieldOrigin) WriteTo(w io.Writer) (int64, error) {
 }
 
 // FieldData represents a ^FD command containing field data.
+//
+// The ZPL method writes ^FD, Data as it is, then ^FS. A ^ in Data starts a
+// command: see [EscapeFieldData].
 type FieldData struct {
 	Data string
 }
@@ -58,7 +61,7 @@ func (f *FieldData) WriteTo(w io.Writer) (int64, error) {
 // FieldTypeset represents a ^FT command for baseline positioning.
 type FieldTypeset struct {
 	X, Y          int
-	Justification Justification
+	Justification Justification // JustifyLeft or JustifyRight; zero leaves the z parameter out
 }
 
 // NewFieldTypeset creates a new field typeset command.
@@ -140,14 +143,15 @@ func (f *FieldDirection) WriteTo(w io.Writer) (int64, error) {
 
 // FieldBlock represents a ^FB command for text block formatting.
 type FieldBlock struct {
-	Width         int
+	Width         int // Block width in dots
 	MaxLines      int
-	LineSpacing   int
+	LineSpacing   int // Dots added between lines
 	Justification Justification
-	HangingIndent int
+	HangingIndent int // Indent of the lines after the first, in dots; the renderer ignores it
 }
 
-// NewFieldBlock creates a new field block command.
+// NewFieldBlock creates a field block that is width dots wide and holds one
+// line of left-aligned text.
 func NewFieldBlock(width int) *FieldBlock {
 	return &FieldBlock{
 		Width:         width,

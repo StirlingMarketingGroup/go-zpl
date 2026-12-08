@@ -127,6 +127,11 @@ func (c *ImageConverter) ConvertBinary(img image.Image) *GraphicField {
 // ConvertZ64 converts an image to a ZPL GraphicField using Z64 compression.
 // Z64 is base64-encoded zlib-compressed data, which is typically much smaller
 // than ASCII hex format for complex images.
+//
+// The renderer draws a Z64 graphic wrongly in a built label: it reads the
+// compressed text as hex. To render a built label, use
+// [ImageConverter.Convert] or [ImageConverter.ConvertBinary], or parse the
+// label's ZPL first, which decompresses the graphic.
 func (c *ImageConverter) ConvertZ64(img image.Image) *GraphicField {
 	bounds := img.Bounds()
 	width := bounds.Dx()
@@ -198,11 +203,13 @@ func crc16CCITT(data []byte) string {
 }
 
 // ImageToGraphicFieldZ64 converts an image to a GraphicField using Z64 compression.
+// [ImageConverter.ConvertZ64] says how such a graphic renders.
 func ImageToGraphicFieldZ64(img image.Image) *GraphicField {
 	return NewImageConverter().ConvertZ64(img)
 }
 
-// ConvertReader reads an image from a reader and converts it to a GraphicField.
+// ConvertReader decodes a GIF, JPEG or PNG image from r and converts it as
+// [ImageConverter.Convert] does.
 func (c *ImageConverter) ConvertReader(r io.Reader) (*GraphicField, error) {
 	img, _, err := image.Decode(r)
 	if err != nil {
@@ -394,8 +401,9 @@ func ImageToGraphicFieldDithered(img image.Image) *GraphicField {
 	return NewImageConverter().WithDithering(DitheringFloydSteinberg).Convert(img)
 }
 
-// ResizeImage resizes an image to fit within the given dimensions while maintaining aspect ratio.
-// If maxWidth or maxHeight is 0, that dimension is not constrained.
+// ResizeImage shrinks img to fit within maxWidth and maxHeight, keeping its
+// aspect ratio. It returns img as it is when img already fits. A zero
+// maxWidth or maxHeight puts no limit on that dimension.
 func ResizeImage(img image.Image, maxWidth, maxHeight int) image.Image {
 	bounds := img.Bounds()
 	width := bounds.Dx()

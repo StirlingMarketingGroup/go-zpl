@@ -1,17 +1,52 @@
-// Package render converts ZPL labels into bitmap images. The target is
-// pixel-for-pixel parity with a real Zebra printer; any deviation is a bug
-// (^POI print-orientation inversion is one known gap).
+// Package render draws a [zpl.Label] as an image, the way a Zebra printer
+// prints it. A render that differs from the print is a bug.
 //
 // # Usage
 //
 //	renderer := render.New(zpl.DPI203).WithSize(812, 1218)
 //	err := renderer.RenderPNG(label, w)
 //
-// Render returns an image.Image with a white background and black elements.
-// RenderAll renders parsed labels one image each; pair it with zpl.ParseAll,
-// which splits multi-page ZPL and skips setup-only blocks.
-// IgnoreLabelHome is false by default so ^LH offsets match the printer;
-// set it true for cleaner previews that ignore those offsets.
+// [Renderer.Render] returns an image with a white background and dark marks.
+// Text has gray edges: [Renderer.RenderPNG] writes each pixel as black or
+// white. [Renderer.RenderAll] returns one image for each label: pair it with
+// [zpl.ParseAll], which splits ZPL that holds several labels.
+//
+// A Renderer adds the label home (^LH) to the position that a ^FO or a ^FT
+// sets, as a printer does. [Renderer.WithIgnoreLabelHome](true) leaves the
+// label home out of a preview.
+//
+// # Known Gaps
+//
+// The renderer does not yet draw these the way a Zebra prints them. Each is
+// a bug to fix:
+//
+//   - Code 39 (^B3), EAN-13 (^BE), UPC-A (^BU) and Interleaved 2 of 5 (^B2)
+//     barcodes, and graphic symbols (^GS), are not drawn. In a built label
+//     they draw nothing. In a parsed label the data of each is drawn as text
+//     (issues 44 to 47).
+//   - A Code 128 barcode (^BC) is always drawn upright, and ^FW turns no
+//     barcode (issue 72).
+//   - Code 128 modes U and D are drawn as mode N (issue 68).
+//   - A compressed binary graphic (^GFC) is not drawn (issue 64). Neither is
+//     a graphic recalled with ^XG or ^IM (issue 48).
+//   - A Z64 graphic in a built label is read as hex and drawn wrongly. In a
+//     parsed label it is drawn right (issue 70).
+//   - Only font 0 is drawn with shapes traced from Zebra prints. Fonts A to
+//     E are drawn with stand-in typefaces, and every other font with font
+//     0's typeface (issue 49).
+//   - ^FW turns text whose font command asks for normal orientation, such as
+//     ^A0N (issue 73).
+//   - Some parameters change nothing. Among them are the corner rounding of
+//     ^GB, the hanging indent and the justified alignment of ^FB, the check
+//     digit of ^BC, the model of ^BQ, the quality level and the aspect ratio
+//     of ^BX, the truncation of ^B7 and the menu symbol of ^BO (issue 71).
+//   - The label home does not move a field that has no ^FO and no ^FT
+//     (issue 69).
+//   - ^CD is not read: a label that changes the parameter delimiter is drawn
+//     wrongly (issue 63).
+//   - ^POI does not turn the image: the label is drawn the right way up.
+//
+// The issues are at https://github.com/StirlingMarketingGroup/go-zpl/issues.
 package render
 
 import (
@@ -50,7 +85,8 @@ type Renderer struct {
 	Height int
 
 	// IgnoreLabelHome controls whether ^LH (label home) offsets are applied.
-	// When false (default), offsets are applied exactly as a printer would.
+	// When false (default), the label home is added to the position each ^FO
+	// and ^FT sets.
 	// When true, offsets are ignored for cleaner previews.
 	IgnoreLabelHome bool
 }
@@ -69,7 +105,8 @@ func (r *Renderer) WithSize(width, height int) *Renderer {
 }
 
 // WithIgnoreLabelHome sets whether to ignore ^LH label home offsets.
-// When false (default), offsets are applied exactly as a printer would.
+// When false (default), the label home is added to the position each ^FO and
+// ^FT sets.
 // When true, offsets are ignored for cleaner previews.
 func (r *Renderer) WithIgnoreLabelHome(ignore bool) *Renderer {
 	r.IgnoreLabelHome = ignore
@@ -79,6 +116,10 @@ func (r *Renderer) WithIgnoreLabelHome(ignore bool) *Renderer {
 // Render converts a Label to an image.
 // The returned image uses white background with black elements,
 // matching thermal label printer output.
+//
+// Render returns an error when the Renderer's DPI is not zero, 203, 300 or
+// 600. A barcode whose data cannot be encoded is left out of the image, and
+// Render returns no error for it.
 func (r *Renderer) Render(label *zpl.Label) (image.Image, error) {
 	// A zero-value Renderer literal has no DPI; treat it as the 203 DPI default
 	// so the fallback canvas is never 0×0.
@@ -128,9 +169,7 @@ func (r *Renderer) Render(label *zpl.Label) (image.Image, error) {
 		}
 	}
 
-	// Note: ^POI (Print Orientation Inverted) affects how the printer outputs,
-	// but for preview rendering we show the label as it appears when viewed.
-	// The ZPL coordinates are already laid out for the final appearance.
+	// ^POI is not applied: see Known Gaps in the package overview.
 	return canvas.Image(), nil
 }
 
@@ -195,7 +234,8 @@ func (r *Renderer) RenderPNG(label *zpl.Label, w io.Writer) error {
 }
 
 // RenderJPEG renders the label and writes it as a JPEG image to the writer.
-// Quality should be between 1 and 100, where 100 is best quality.
+// Quality runs from 1 to 100, where 100 is the best. A value below 1 counts
+// as 1, and a value above 100 as 100.
 func (r *Renderer) RenderJPEG(label *zpl.Label, w io.Writer, quality int) error {
 	img, err := r.Render(label)
 	if err != nil {

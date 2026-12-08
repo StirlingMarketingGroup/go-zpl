@@ -1,12 +1,14 @@
-// Package zpl provides a native Go library for generating and parsing ZPL
-// (Zebra Programming Language) labels for thermal printers.
+// Package zpl builds, parses and edits ZPL (Zebra Programming Language)
+// labels for thermal printers.
 //
-// This is a production-grade, local replacement for services like Labelary.
-// Rendering differences from real printers are bugs, not features.
+// Everything runs in your program: the package calls no web service. It is a
+// local replacement for services like Labelary, and a render that differs
+// from what a Zebra printer prints is a bug.
 //
 // # Basic Usage
 //
-// Create a label using the fluent builder API:
+// [NewLabel] starts an empty label. Each builder method returns the label,
+// so calls chain:
 //
 //	label := zpl.NewLabel().
 //		SetDPI(zpl.DPI203).
@@ -18,19 +20,20 @@
 //
 // # Parsing
 //
-// Parse reads one label. ParseAll returns one Label per printable ^XA...^XZ
-// block — setup-only blocks are skipped and a final block missing its ^XZ is
-// kept — which is how multi-page ZPL such as USPS APO continuation sheets is
-// handled:
+// [Parse] reads the first label in a ZPL string. [ParseAll] reads every
+// label, for ZPL that holds several, such as a USPS APO label with its
+// continuation sheets. Both pass over a ^XA...^XZ block that holds nothing
+// this package draws, such as a setup-only block. A last block needs no ^XZ:
 //
 //	label, err := zpl.Parse(onePage)
 //	labels, err := zpl.ParseAll(multiPage)
 //	fmt.Println(len(labels))
 //
-// A parsed label writes its source back: ZPL returns the text it was parsed
-// from, with the commands the parser does not model and every line break.
-// Fields lists its fields, and SetFieldData, DeleteField and InsertField
-// change one field and leave every other byte as it is:
+// A parsed label writes its source back: [Label.ZPL] returns the text it was
+// parsed from, with the commands the parser does not model and every line
+// break. [Label.Fields] lists its fields, and [Label.SetFieldData],
+// [Label.DeleteField] and [Label.InsertField] change one field and leave
+// every other byte as it is:
 //
 //	for i, field := range label.Fields() {
 //		fmt.Println(i, field.Data)
@@ -39,24 +42,33 @@
 //		return err
 //	}
 //
-// This holds for as long as the label's commands generate the text they
-// generated when it was parsed. After a builder method (Add, SetSize, and the
-// rest) or a change to a command value alters that text, ZPL generates it
-// from the commands and the edit methods refuse the label.
+// This holds for as long as the label's commands generate what they
+// generated when it was parsed. When a builder method ([Label.Add],
+// [Label.SetSize], and the rest) or a change to a command value makes them
+// generate something else, [Label.ZPL] writes what the commands generate,
+// the edit methods return an error, and [Label.Fields] returns nil. What the
+// commands generate holds only the commands the parser knows: one it leaves
+// out, such as ^B3 or ^FN, is gone.
 //
 // # Rendering
 //
-// The [github.com/StirlingMarketingGroup/go-zpl/render] package turns a Label
-// into an image:
+// The [github.com/StirlingMarketingGroup/go-zpl/render] package draws a
+// [Label] as an image:
 //
 //	err := render.New(zpl.DPI203).RenderPNG(label, w)
 //
+// Its overview lists the known gaps: what it does not draw yet.
+//
 // # Units and DPI
 //
-// SetDPI selects the printer resolution used by unit conversion (203, 300, or
-// 600). SetSize takes physical units; SetSizeDots takes raw dots. The *At
-// helpers (TextFieldAt, Code128At, QRCodeAt, BoxAt) convert positions with
-// ToDots:
+// [Label.SetDPI] sets the printer resolution that unit conversion uses: 203,
+// 300 or 600 dots per inch. Call it first: [Label.SetSize], [Label.SetHome]
+// and the At helpers ([Label.TextFieldAt], [Label.Code128At],
+// [Label.QRCodeAt], [Label.BoxAt]) convert to dots with [ToDots] when they
+// are called. The At helpers convert x and y, and BoxAt also converts the
+// width and the height. Font sizes, barcode heights and line thickness are
+// always in dots. [Label.SetSizeDots] and the helpers without At take
+// positions and sizes in dots:
 //
 //	label.SetDPI(zpl.DPI203).SetSize(4, 6, zpl.UnitInches)
 //	label.TextFieldAt(0.5, 0.5, zpl.UnitInches, zpl.Font0, 30, 30, "Text")
@@ -64,17 +76,19 @@
 //
 // # Images
 //
-// ImageConverter turns an image.Image into a ^GF graphic field. Configure
-// threshold, dithering, and invert, then Add the result to a label:
+// [ImageConverter] turns an [image.Image] into a ^GF graphic field. Set the
+// threshold, the dithering and the inversion, then add the result to a
+// label:
 //
 //	gf := zpl.NewImageConverter().WithThreshold(128).Convert(img)
 //	label.Add(gf)
 //
 // # Low-Level Commands
 //
-// Add and AddAll append commands built by constructors such as NewFieldOrigin,
-// NewScalableFont, and NewFieldData. Commands returns a copy of a parsed or
-// built label's command list:
+// [Label.Add] and [Label.AddAll] append commands built by constructors such
+// as [NewFieldOrigin], [NewScalableFont], and [NewFieldData].
+// [Label.Commands] returns the commands of a built or parsed label, in a new
+// slice:
 //
 //	label.Add(zpl.NewFieldOrigin(100, 200)).
 //		Add(zpl.NewScalableFont(zpl.FontE, 50, 40).WithOrientation(zpl.OrientationRotated90)).
@@ -91,14 +105,17 @@
 //
 // # Security
 //
-// When using untrusted input (e.g., user-provided text), use EscapeFieldData
-// to prevent ZPL injection:
+// A ^ in field data starts a ZPL command, so text from a user can add
+// commands to a label. [EscapeFieldData] replaces each ^, and each ~ as well:
 //
 //	label.TextField(x, y, zpl.Font0, 30, 30, zpl.EscapeFieldData(userInput))
 //
+// The replacements, _5E and _7E, print as written unless the field has a ^FH
+// command. See [EscapeFieldData].
+//
 // # Thread Safety
 //
-// A Label is not safe for concurrent use while it is built or edited: give
+// A [Label] is not safe for concurrent use while it is built or edited: give
 // each goroutine its own label, or guard the label with a lock. Rendering is
 // safe from several goroutines at once: a render only reads its label, and a
 // render.Renderer is safe for concurrent use once it is configured.

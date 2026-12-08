@@ -29,6 +29,22 @@
 //! assert_eq!(pngs.len(), 2);
 //! ```
 //!
+//! ## Label size
+//!
+//! A label is at most 100,000,000 dots: its width times its height. A larger label gives
+//! [`Error::RenderError`], and so does a negative width or height.
+//!
+//! This holds for libzpl releases after 0.1.11. An older libzpl has no limit, and a label
+//! that large can end the process: `LIBZPL_VERSION` and `LIBZPL_PATH` must not select one
+//! in a program that renders ZPL it did not write.
+//!
+//! Without a width and a height in [`RenderOptions`], the ZPL sets the size, so ZPL that
+//! you did not write can ask for any size up to the limit. The ZPL's own length counts up
+//! to 32,000 dots, the most that `^LL` takes. A render of the largest label takes about
+//! 500 MB. To hold a render to less, set the size with [`RenderOptions::size`]. Also limit
+//! how much ZPL you take: the `render_all` functions render every label, and hold the PNG
+//! of each until they return.
+//!
 //! ## Distribution
 //!
 //! libzpl is dynamically linked. `cargo run` and `cargo test` need no extra setup.
@@ -118,7 +134,8 @@ extern "C" {
 pub enum Error {
     /// Failed to parse the ZPL content.
     ParseError,
-    /// Failed to render the label to an image.
+    /// Failed to render the label to an image. One cause is a label of more than
+    /// 100,000,000 dots (its width times its height), or a negative width or height.
     RenderError,
     /// Internal library error.
     InternalError,
@@ -175,7 +192,8 @@ impl Dpi {
     }
 }
 
-/// Options for rendering ZPL labels.
+/// Options for rendering ZPL labels. A label is at most 100,000,000 dots, its width
+/// times its height: see [`Error::RenderError`].
 #[derive(Debug, Clone, Default)]
 pub struct RenderOptions {
     /// Printer DPI (default: 203)
@@ -606,6 +624,34 @@ mod tests {
             Err(Error::ParseError)
         );
         assert_eq!(render_all_bytes(&zpl), Err(Error::ParseError));
+    }
+
+    #[test]
+    fn test_label_over_the_size_limit() {
+        // Far more dots than a render draws. A size this large is safe to send to a
+        // libzpl that has no size limit: the byte count of its image overflows, so
+        // that library stops at once and takes no memory.
+        let huge = "^XA^PW1000000000000000^LL1000000000000000^FO20,20^A0N,40,40^FDHuge^FS^XZ";
+        assert_eq!(render(huge), Err(Error::RenderError));
+        // The first label renders, and render_all gives no image.
+        let zpl = [LABEL_ONE, huge].concat();
+        assert_eq!(render_all(&zpl), Err(Error::RenderError));
+
+        let too_large = RenderOptions::new().size(i32::MAX, i32::MAX);
+        assert_eq!(
+            render_with_options(LABEL_ONE, &too_large),
+            Err(Error::RenderError)
+        );
+        assert_eq!(
+            render_all_with_options(LABEL_ONE, &too_large),
+            Err(Error::RenderError)
+        );
+
+        let negative = RenderOptions::new().size(-1, 200);
+        assert_eq!(
+            render_with_options(LABEL_ONE, &negative),
+            Err(Error::RenderError)
+        );
     }
 
     #[test]

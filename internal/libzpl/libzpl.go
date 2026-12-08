@@ -16,7 +16,9 @@ import (
 
 // RenderPNG returns a PNG image of the first label in data: the label that
 // zpl.Parse reads. Width and height are the label's size in dots, and zero
-// takes it from the ZPL. The label home (^LH) is not applied.
+// takes it from the ZPL. The label home (^LH) is not applied. RenderPNG
+// returns the renderer's error, such as for a label of more than
+// render.MaxDots dots.
 //
 // For ZPL with several labels, use RenderAllPNG.
 func RenderPNG(data string, dpi zpl.DPI, width, height int) ([]byte, error) {

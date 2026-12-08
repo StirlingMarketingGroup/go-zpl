@@ -15,6 +15,30 @@
 // sets, as a printer does. [Renderer.WithIgnoreLabelHome](true) leaves the
 // label home out of a preview.
 //
+// # Label Size
+//
+// The width and the height of the image come from [Renderer.WithSize]. Where
+// that is zero they come from the label, whose ^PW and ^LL set them, and
+// where the label has none they are 4 and 6 inches at the Renderer's DPI. A
+// label's own length counts up to 32,000 dots: Zebra's guide gives ^LL that
+// maximum and says a printer cuts a longer label off.
+//
+// A render draws an image of up to [MaxDots] dots: its width times its
+// height. For a larger one, and for a negative width or height, a render
+// returns an error and does not make the image. A caller cannot change the
+// limit.
+//
+// So ZPL that a program did not write can ask for any size up to the limit.
+// A render takes 4 bytes for each dot, and a PNG one more: about 500 MB for
+// the largest image. To hold a render to less, set both the width and the
+// height with WithSize, which the ZPL cannot change. [Renderer.RenderAll]
+// holds one image for each label: count the labels before the call, or
+// render them one at a time.
+//
+// The limit is on the image, not on the label's fields. A field that asks
+// for a very large font or barcode can take much memory or time on a label
+// of any size (issue 77).
+//
 // # Known Gaps
 //
 // The renderer does not yet draw these the way a Zebra prints them. Each is
@@ -65,6 +89,11 @@ import (
 	zpl "github.com/StirlingMarketingGroup/go-zpl"
 )
 
+// MaxDots is the largest image a render draws: its width times its height,
+// in dots. A label of 32,000 dots, the longest that ^LL takes, can be 3,125
+// dots wide, which is more than 10 inches at 300 DPI.
+const MaxDots = 100_000_000
+
 // Renderer holds configuration for rendering ZPL labels to images.
 //
 // A Renderer is safe for concurrent use by multiple goroutines, except for
@@ -81,7 +110,8 @@ type Renderer struct {
 	// Width is the label width in dots. If zero, uses the label's configured width.
 	Width int
 
-	// Height is the label height in dots. If zero, uses the label's configured height.
+	// Height is the label height in dots. If zero, uses the label's configured
+	// height, up to 32,000 dots.
 	Height int
 
 	// IgnoreLabelHome controls whether ^LH (label home) offsets are applied.
@@ -97,7 +127,9 @@ func New(dpi zpl.DPI) *Renderer {
 	return &Renderer{DPI: dpi}
 }
 
-// WithSize sets the label dimensions in dots.
+// WithSize sets the label dimensions in dots. Zero leaves a dimension to the
+// label. A render returns an error for a size it does not draw: see Label
+// Size in the package overview.
 func (r *Renderer) WithSize(width, height int) *Renderer {
 	r.Width = width
 	r.Height = height
@@ -118,8 +150,9 @@ func (r *Renderer) WithIgnoreLabelHome(ignore bool) *Renderer {
 // matching thermal label printer output.
 //
 // Render returns an error when the Renderer's DPI is not zero, 203, 300 or
-// 600. A barcode whose data cannot be encoded is left out of the image, and
-// Render returns no error for it.
+// 600, and when the label's size is one a render does not draw: see Label
+// Size in the package overview. A barcode whose data cannot be encoded is
+// left out of the image, and Render returns no error for it.
 func (r *Renderer) Render(label *zpl.Label) (image.Image, error) {
 	// A zero-value Renderer literal has no DPI; treat it as the 203 DPI default
 	// so the fallback canvas is never 0×0.
@@ -143,10 +176,22 @@ func (r *Renderer) Render(label *zpl.Label) (image.Image, error) {
 
 	height := r.Height
 	if height == 0 {
-		height = label.Height()
+		// Zebra's guide gives ^LL at most 32,000 dots and says a printer cuts
+		// a longer label off. No print has checked it (issue 65).
+		height = min(label.Height(), 32000)
 	}
 	if height == 0 {
 		height = zpl.ToDots(6, zpl.UnitInches, dpi)
+	}
+
+	// A negative size stops here: image.Rect would swap its two ends into a
+	// size that can be made, and the division below needs a height above 0.
+	if width <= 0 || height <= 0 {
+		return nil, fmt.Errorf("unsupported label size %d by %d dots: want a width and a height of 1 or more", width, height)
+	}
+	// Dividing cannot overflow, as width times height can.
+	if width > MaxDots/height {
+		return nil, fmt.Errorf("unsupported label size %d by %d dots: want at most %d dots in all (width times height)", width, height, MaxDots)
 	}
 
 	canvas, err := newCanvas(width, height)
@@ -173,7 +218,8 @@ func (r *Renderer) Render(label *zpl.Label) (image.Image, error) {
 	return canvas.Image(), nil
 }
 
-// RenderAll renders multiple labels and returns an image for each.
+// RenderAll renders multiple labels and returns an image for each. It holds
+// every image at once, at 4 bytes for each dot.
 func (r *Renderer) RenderAll(labels []*zpl.Label) ([]image.Image, error) {
 	images := make([]image.Image, 0, len(labels))
 	for _, label := range labels {

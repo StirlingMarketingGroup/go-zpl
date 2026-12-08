@@ -100,13 +100,21 @@ if (zpl_render_png_all((char*)zpl, (int)strlen(zpl), 203, 0, 0, &pngs, &count) =
 
 `zpl_render_png_all` is in libzpl releases after 0.1.11.
 
+### Label size
+
+A label is at most 100,000,000 dots: its width times its height. A larger label is not rendered, and neither is one with a negative `width` or `height`: the call returns -2.
+
+With a `width` or a `height` of 0, the ZPL sets that size, so ZPL that you did not write can ask for any size up to the limit. The ZPL's own length counts up to 32,000 dots, the most that `^LL` takes. A render of the largest label takes about 500 MB. To hold a render to less, pass the `width` and the `height`. Also limit how much ZPL you take: `zpl_render_png_all` renders every label, and holds the PNG of each until it returns.
+
+The limit is in libzpl releases after 0.1.11.
+
 ### Error Codes
 
 | Code | Meaning |
 |------|---------|
 | 0 | Success |
 | -1 | The ZPL cannot be read: `zpl_len` is negative |
-| -2 | A label cannot be rendered, for example with a `dpi` of 150 |
+| -2 | A label cannot be rendered, for example with a `dpi` of 150, or a label of more than 100,000,000 dots |
 | -3 | Internal error. No function returns it. |
 
 A call that returns an error sets none of its outputs.

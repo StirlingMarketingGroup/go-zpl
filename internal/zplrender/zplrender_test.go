@@ -39,6 +39,11 @@ const (
 	// labelWide cannot be a JPEG: the encoder refuses an image 65,536 pixels
 	// wide or more.
 	labelWide = "^XA^PW70000^LL10^FO0,0^A0N,10,10^FDWide^FS^XZ"
+
+	// labelTooLarge is just over the size limit: 3,126 by 32,000 dots, since
+	// a label's own length counts up to 32,000. Its image takes 400 MB, so
+	// the label is safe to run with the limit gone.
+	labelTooLarge = "^XA^PW3126^LL32001^FO20,20^A0N,40,40^FDToo large^FS^XZ"
 )
 
 func TestMainFiles(t *testing.T) {
@@ -400,12 +405,12 @@ func TestMainErrors(t *testing.T) {
 		{
 			name:      "-help",
 			args:      []string{"-help"},
-			stderrHas: []string{"Usage:", "<input.zpl>...", "-apply-label-home", "label-1.png", "label-01.png", "-o names the output of one input"},
+			stderrHas: []string{"Usage:", "<input.zpl>...", "-apply-label-home", "label-1.png", "label-01.png", "-o names the output of one input", "100,000,000 dots"},
 		},
 		{
 			name:      "-h",
 			args:      []string{"-h"},
-			stderrHas: []string{"Usage:", "<input.zpl>...", "-apply-label-home", "label-1.png", "label-01.png", "-o names the output of one input"},
+			stderrHas: []string{"Usage:", "<input.zpl>...", "-apply-label-home", "label-1.png", "label-01.png", "-o names the output of one input", "100,000,000 dots"},
 		},
 		{
 			// One label and then two: out.png, out-1.png and out-2.png are
@@ -450,6 +455,40 @@ func TestMainErrors(t *testing.T) {
 			args:      []string{"-format", "jpeg", "-o", "out.jpeg"},
 			wantCode:  1,
 			stderrHas: []string{"Error: rendering label 2: "},
+		},
+		{
+			name:       "a file whose label is over the size limit",
+			files:      map[string]string{"label.zpl": labelTooLarge},
+			args:       []string{"label.zpl"},
+			wantCode:   1,
+			wantStderr: "Error: processing label.zpl: rendering label 1: unsupported label size 3126 by 32000 dots: want at most 100000000 dots in all (width times height)\n",
+		},
+		{
+			name:       "a file whose second label is over the size limit",
+			files:      map[string]string{"label.zpl": labelOne + labelTooLarge},
+			args:       []string{"label.zpl"},
+			wantCode:   1,
+			wantStderr: "Error: processing label.zpl: rendering label 2: unsupported label size 3126 by 32000 dots: want at most 100000000 dots in all (width times height)\n",
+		},
+		{
+			name:       "stdin whose label is over the size limit",
+			stdin:      labelTooLarge,
+			wantCode:   1,
+			wantStderr: "Error: rendering label 1: unsupported label size 3126 by 32000 dots: want at most 100000000 dots in all (width times height)\n",
+		},
+		{
+			name:       "-width and -height over the size limit",
+			files:      map[string]string{"label.zpl": labelOne},
+			args:       []string{"-width", "10001", "-height", "10000", "label.zpl"},
+			wantCode:   1,
+			wantStderr: "Error: processing label.zpl: rendering label 1: unsupported label size 10001 by 10000 dots: want at most 100000000 dots in all (width times height)\n",
+		},
+		{
+			name:       "a negative -width",
+			files:      map[string]string{"label.zpl": labelOne},
+			args:       []string{"-width", "-5", "label.zpl"},
+			wantCode:   1,
+			wantStderr: "Error: processing label.zpl: rendering label 1: unsupported label size -5 by 200 dots: want a width and a height of 1 or more\n",
 		},
 	}
 	for _, tt := range tests {

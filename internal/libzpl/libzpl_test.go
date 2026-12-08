@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"image"
 	"image/png"
+	"math"
 	"testing"
 
 	zpl "github.com/StirlingMarketingGroup/go-zpl"
@@ -32,6 +33,11 @@ const (
 
 	// noBlock has no ^XA, so it holds no block at all.
 	noBlock = "plain text"
+
+	// labelTooLarge is just over the size limit: 3,126 by 32,000 dots, since
+	// a label's own length counts up to 32,000. Its image takes 400 MB, so
+	// the label is safe to run with the limit gone.
+	labelTooLarge = "^XA^PW3126^LL32001^FO20,20^A0N,40,40^FDToo large^FS^XZ"
 )
 
 // pngAlone returns the image of the one label in text, made with the public
@@ -135,12 +141,45 @@ func TestRenderAllPNG(t *testing.T) {
 	}
 }
 
-// The renderer has no 150 DPI, so no label can be rendered.
+// A render returns the renderer's error and no image when the label cannot
+// be drawn.
 func TestRenderFails(t *testing.T) {
-	if got, err := RenderPNG(labelOne, 150, 0, 0); err == nil || got != nil {
-		t.Errorf("RenderPNG at 150 DPI = %d bytes, %v; want no image and an error", len(got), err)
+	const tooLarge = ": want at most 100000000 dots in all (width times height)"
+	const belowOne = ": want a width and a height of 1 or more"
+	tests := []struct {
+		name          string
+		data          string
+		dpi           zpl.DPI
+		width, height int
+		want          string // the error
+	}{
+		{name: "the renderer has no 150 DPI", data: labelOne + labelTwo, dpi: 150, want: "unsupported DPI 150: want 203, 300, or 600"},
+		{name: "the ZPL asks for a label over the size limit", data: labelTooLarge, dpi: zpl.DPI203, want: "unsupported label size 3126 by 32000 dots" + tooLarge},
+		{name: "the caller asks for a label over the size limit", data: labelOne, dpi: zpl.DPI203, width: 10001, height: 10000, want: "unsupported label size 10001 by 10000 dots" + tooLarge},
+		{name: "the largest C int as width and height", data: labelOne, dpi: zpl.DPI203, width: math.MaxInt32, height: math.MaxInt32, want: "unsupported label size 2147483647 by 2147483647 dots" + tooLarge},
+		{name: "a negative width", data: labelOne, dpi: zpl.DPI203, width: -1, height: 200, want: "unsupported label size -1 by 200 dots" + belowOne},
+		{name: "a negative height", data: labelOne, dpi: zpl.DPI203, width: 400, height: -1, want: "unsupported label size 400 by -1 dots" + belowOne},
 	}
-	if got, err := RenderAllPNG(labelOne+labelTwo, 150, 0, 0); err == nil || got != nil {
-		t.Errorf("RenderAllPNG at 150 DPI = %d images, %v; want no image and an error", len(got), err)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got, err := RenderPNG(tt.data, tt.dpi, tt.width, tt.height); got != nil || err == nil || err.Error() != tt.want {
+				t.Errorf("RenderPNG = %d bytes, %v; want no image and %q", len(got), err, tt.want)
+			}
+			if got, err := RenderAllPNG(tt.data, tt.dpi, tt.width, tt.height); got != nil || err == nil || err.Error() != tt.want {
+				t.Errorf("RenderAllPNG = %d images, %v; want no image and %q", len(got), err, tt.want)
+			}
+		})
+	}
+}
+
+// When the second label is over the size limit, RenderPNG gives the first
+// label's image, and RenderAllPNG gives no image: not the first one either.
+func TestRenderAllFailsAtALaterLabel(t *testing.T) {
+	got, err := RenderPNG(labelOne+labelTooLarge, zpl.DPI203, 0, 0)
+	if err != nil || !bytes.Equal(got, pngAlone(t, labelOne, zpl.DPI203, 0, 0)) {
+		t.Errorf("RenderPNG = %d bytes, %v; want the first label's image", len(got), err)
+	}
+	if got, err := RenderAllPNG(labelOne+labelTooLarge, zpl.DPI203, 0, 0); got != nil || err == nil {
+		t.Errorf("RenderAllPNG = %d images, %v; want no image and an error", len(got), err)
 	}
 }

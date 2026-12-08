@@ -103,12 +103,15 @@ func ExampleLabel_SetFieldData() {
 	// ^XA^FO50,50^A0N,30,30^FDWorld^FS^XZ
 }
 
-// ExampleLabel_Fields lists the fields of a parsed label. A box has no data.
+// ExampleLabel_Fields lists the fields of a parsed label: what each one is,
+// and for a text field where it is and how its text is drawn.
 func ExampleLabel_Fields() {
 	src := `^XA
+^CF0,40
 ^FO20,20^GB760,3,3^FS
-^FO50,50^A0N,30,30^FDWidget^FS
-^FO50,100^BCN,80^FD12345^FS
+^FO50,50^FDWidget^FS
+^FT50,140^A0R,30,30^FDTurned^FS
+^FO50,200^BCN,80^FD12345^FS
 ^XZ`
 	label, err := zpl.Parse(src)
 	if err != nil {
@@ -116,12 +119,19 @@ func ExampleLabel_Fields() {
 		return
 	}
 	for i, field := range label.Fields() {
-		fmt.Printf("%d %t %q\n", i, field.HasData, field.Data)
+		if field.Kind != zpl.FieldText {
+			fmt.Printf("%d %s\n", i, field.Kind)
+			continue
+		}
+		// Each text field here has a ^FO or a ^FT, so its HasOrigin is true,
+		// and X and Y say where it is.
+		fmt.Printf("%d %s %q at %d,%d, %d dots high, orientation %c\n", i, field.Kind, field.Data, field.X, field.Y, field.Font.Height, field.Font.Orientation)
 	}
 	// Output:
-	// 0 false ""
-	// 1 true "Widget"
-	// 2 true "12345"
+	// 0 graphic
+	// 1 text "Widget" at 50,50, 40 dots high, orientation N
+	// 2 text "Turned" at 50,140, 30 dots high, orientation R
+	// 3 barcode
 }
 
 // ExampleLabel_InsertField adds a text field after the last field of a parsed

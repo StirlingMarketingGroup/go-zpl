@@ -221,7 +221,7 @@ func readGraphicFieldHeader(text string, prefixes commandPrefixes) (header graph
 	header.format = GraphicFieldASCII
 	i := 0
 	if i < len(text) && text[i] != ',' {
-		header.format = GraphicFieldFormat(text[i])
+		header.format = GraphicFieldFormat(upper(text[i]))
 		i++
 	}
 	if i < len(text) && text[i] == ',' {
@@ -272,7 +272,10 @@ func readGraphicFieldCount(text string, i int, prefixes commandPrefixes) (count,
 var lineBreaks = strings.NewReplacer("\r", "", "\n", "")
 
 // splitParams splits a command's text into its comma-separated parameters.
-// Line breaks are dropped, and an empty last parameter is left out.
+// Line breaks are dropped, and an empty last parameter is left out. A
+// parameter is kept as written otherwise: the reader of a number, a letter or
+// a switch drops the white space around it, and two parameters are text that
+// can hold a space (the escape character of ^BX and the ID of ^BO).
 func splitParams(text string) []string {
 	params := strings.Split(lineBreaks.Replace(text), ",")
 	if params[len(params)-1] == "" {
@@ -285,12 +288,16 @@ func splitParams(text string) []string {
 // through its ^FS, the text written after the ^FS, and the line break after
 // that.
 type sourceField struct {
-	start, end         int  // span in the source text
-	dataStart, dataEnd int  // the ^FD or ^FV data inside the span; set only when hasData
-	hasData            bool // the field has a ^FD or ^FV command
-	closed             bool // the field ends with ^FS
-	hexIndicator       byte // the ^FH indicator the data is read with; 0 when it has none
-	characterSet       int  // the ^CI set in force where the data is read; set only when hasData
+	start, end         int          // span in the source text
+	dataStart, dataEnd int          // the ^FD or ^FV data inside the span; set only when hasData
+	hasData            bool         // the field has a ^FD or ^FV command
+	closed             bool         // the field ends with ^FS
+	hexIndicator       byte         // the ^FH indicator the data is read with; 0 when it has none
+	characterSet       int          // the ^CI set in force where the data is read; set only when hasData
+	kind               FieldKind    // what the field is
+	hasOrigin, typeset bool         // as Field.HasOrigin and Field.Typeset
+	x, y               int          // as Field.X and Field.Y
+	font               ScalableFont // as Field.Font
 
 	prefixes     commandPrefixes // the prefixes in force at start
 	dataPrefixes commandPrefixes // the prefixes the ^FD or ^FV was read with; set only when hasData
@@ -302,16 +309,37 @@ type sourceField struct {
 //
 // A field opens at its first field command and closes at ^FS. The other
 // commands open no field, so the ones written between two fields belong to
-// neither. A block starts at set 28, UTF-8, as the renderer does.
+// neither. A block starts at set 28, UTF-8, and at font 0, 30 dots high, in
+// normal orientation, as the renderer does.
 func sourceFields(commands []sourceCommand, blockEnd int) []sourceField {
 	var fields []sourceField
 	var field sourceField
 	open := false
 	characterSet := CharSetUTF8
 
-	for _, cmd := range commands {
-		if cmd.code == "CI" {
+	// The font of a field's text is decided where the text is read, from
+	// three things. defaultFont is what ^CF and ^FW set, for every field
+	// after them. The field's own ^A takes its place, and the rotation of
+	// the field's own ^TB turns the text. Those two end with the field.
+	defaultFont := ScalableFont{Font: Font0, Orientation: OrientationNormal, Height: 30}
+	fontCommand := -1             // the index of the open field's ^A in commands; -1 when the field has none
+	var blockRotation Orientation // the rotation that the open field's ^TB names; 0 when it names none
+
+	for index, cmd := range commands {
+		switch cmd.code {
+		case "CI":
 			characterSet = characterSetParam(cmd.text)
+		case "CF":
+			// A ^CF changes what it names. With no height and no width it
+			// keeps both. With one of the two, the other follows it: 0.
+			params := splitParams(cmd.text)
+			defaultFont.Font = letterParam(params, 0, defaultFont.Font)
+			height, width := strings.TrimSpace(getParam(params, 1)), strings.TrimSpace(getParam(params, 2))
+			if height != "" || width != "" {
+				defaultFont.Height, defaultFont.Width = parseInt(height, 0), parseInt(width, 0)
+			}
+		case "FW":
+			defaultFont.Orientation = letterParam(splitParams(cmd.text), 0, defaultFont.Orientation)
 		}
 		if !open {
 			if !isFieldCommand(cmd.code) {
@@ -319,10 +347,49 @@ func sourceFields(commands []sourceCommand, blockEnd int) []sourceField {
 			}
 			open = true
 			field = sourceField{start: cmd.start, prefixes: cmd.prefixes}
+			fontCommand, blockRotation = -1, 0
+		}
+
+		// The kind that comes later in the FieldKind list wins.
+		kind := FieldOther
+		switch {
+		case cmd.code == "RF":
+			kind = FieldRFID
+		case strings.HasPrefix(cmd.code, "B") && cmd.code != "BY":
+			kind = FieldBarcode
+		case strings.HasPrefix(cmd.code, "G"), cmd.code == "XG", cmd.code == "IM", cmd.code == "IL":
+			kind = FieldGraphic
+		case cmd.code == "FD", cmd.code == "FV", cmd.code == "SN":
+			kind = FieldText
+		}
+		field.kind = max(field.kind, kind)
+
+		// The font is the one in force where the text is read.
+		switch {
+		case strings.HasPrefix(cmd.code, "A"):
+			fontCommand = index
+		case cmd.code == "TB":
+			blockRotation = letterParam(splitParams(cmd.text), 0, Orientation(0))
+		case cmd.code == "FD", cmd.code == "FV", cmd.code == "SN":
+			field.font = defaultFont
+			if fontCommand >= 0 {
+				field.font = scalableFont(commands[fontCommand], defaultFont.Font, defaultFont.Orientation)
+			}
+			if blockRotation != 0 {
+				field.font.Orientation = blockRotation
+			}
 		}
 
 		textStart := cmd.end - len(cmd.text)
 		switch cmd.code {
+		case "FO", "FT":
+			params := splitParams(cmd.text)
+			x, y := strings.TrimSpace(getParam(params, 0)), strings.TrimSpace(getParam(params, 1))
+			field.x, field.y = parseInt(x, 0), parseInt(y, 0)
+			field.typeset = cmd.code == "FT"
+			// ^FO puts a coordinate it leaves out at 0. ^FT puts it after the
+			// field before, and only a printer knows where that field ends.
+			field.hasOrigin = !field.typeset || x != "" && y != ""
 		case "FD", "FV":
 			field.hasData = true
 			field.dataStart = textStart
@@ -559,6 +626,27 @@ func parseFloat(s string, def float64) float64 {
 	return v
 }
 
+// letterParam returns the letter that the parameter at index names, in upper
+// case: a printer reads a letter parameter in either case. It returns def
+// when the parameter is left out. White space around the letter is not part
+// of it, as parseInt drops it around a number: the indent of the next line
+// is no parameter.
+func letterParam[T ~rune](params []string, index int, def T) T {
+	if param := strings.TrimSpace(getParam(params, index)); param != "" {
+		return T(upper(param[0]))
+	}
+	return def
+}
+
+// upper returns a lower-case ASCII letter in upper case, and any other byte
+// as it is.
+func upper(c byte) byte {
+	if 'a' <= c && c <= 'z' {
+		c -= 'a' - 'A'
+	}
+	return c
+}
+
 // Command parsers
 
 func (p *parser) parseFieldOrigin(cmd sourceCommand) {
@@ -577,7 +665,7 @@ func (p *parser) parseFieldTypeset(cmd sourceCommand) {
 
 // fieldJustifyParam reads ^FO/^FT z. 1 is right; 0, 2, and empty stay unset.
 func fieldJustifyParam(z string) Justification {
-	if z == "1" {
+	if strings.TrimSpace(z) == "1" {
 		return JustifyRight
 	}
 	return 0
@@ -585,10 +673,7 @@ func fieldJustifyParam(z string) Justification {
 
 func (p *parser) parseFieldDirection(cmd sourceCommand) {
 	params := splitParams(cmd.text)
-	orient := OrientationNormal
-	if getParam(params, 0) != "" {
-		orient = Orientation(getParam(params, 0)[0])
-	}
+	orient := letterParam(params, 0, OrientationNormal)
 	p.label.Add(NewFieldDirection(orient))
 }
 
@@ -626,26 +711,37 @@ func (p *parser) parsePrintQuantity(cmd sourceCommand) {
 	p.label.SetPrintQuantity(quantity, 0, 0, false)
 }
 
-func (p *parser) parseScalableFont(cmd sourceCommand) {
-	// Get font identifier from command (A0 = Font0, AD = FontD, etc)
-	fontChar := '0'
-	if len(cmd.code) > 1 {
-		fontChar = rune(cmd.code[1])
+// scalableFont reads a ^A command as it is written. defaultFont and
+// orientation are what it takes when the command names none: ^A,30 names no
+// font, and ^A0,30 no orientation. A ^A@ names a font file, and its font
+// reads as '@'. A height or a width that the command does not give is 0.
+func scalableFont(cmd sourceCommand, defaultFont Font, orientation Orientation) ScalableFont {
+	font, text := defaultFont, cmd.text
+	switch {
+	case len(cmd.code) > 1:
+		font = Font(cmd.code[1])
+	case strings.HasPrefix(text, "@"):
+		font, text = '@', text[1:]
 	}
+	params := splitParams(text)
+	return ScalableFont{
+		Font:        font,
+		Orientation: letterParam(params, 0, orientation),
+		Height:      parseInt(getParam(params, 1), 0),
+		Width:       parseInt(getParam(params, 2), 0),
+	}
+}
 
-	params := splitParams(cmd.text)
-	orient := OrientationNormal
-	if getParam(params, 0) != "" {
-		orient = Orientation(getParam(params, 0)[0])
-	}
+func (p *parser) parseScalableFont(cmd sourceCommand) {
+	font := scalableFont(cmd, Font0, OrientationNormal)
 
 	// Default sizes depend on font type
 	// Bitmap fonts (A-Z) have specific default sizes
 	defaultHeight := 30
 	defaultWidth := 0
-	if fontChar >= 'A' && fontChar <= 'Z' {
+	if font.Font >= 'A' && font.Font <= 'Z' {
 		// Bitmap font defaults (approximate Zebra standard sizes)
-		switch fontChar {
+		switch font.Font {
 		case 'A':
 			defaultHeight, defaultWidth = 9, 5
 		case 'B':
@@ -667,31 +763,24 @@ func (p *parser) parseScalableFont(cmd sourceCommand) {
 		}
 	}
 
-	height := parseInt(getParam(params, 1), defaultHeight)
-	width := parseInt(getParam(params, 2), defaultWidth)
-
 	// If height or width is 0, use defaults
-	if height == 0 {
-		height = defaultHeight
+	if font.Height == 0 {
+		font.Height = defaultHeight
 	}
-	if width == 0 {
-		width = defaultWidth
+	if font.Width == 0 {
+		font.Width = defaultWidth
 	}
 
-	font := Font(fontChar)
-	p.label.Add(NewScalableFont(font, height, width).WithOrientation(orient))
+	p.label.Add(&font)
 }
 
 func (p *parser) parseChangeFont(cmd sourceCommand) {
 	params := splitParams(cmd.text)
-	fontChar := '0'
-	if getParam(params, 0) != "" {
-		fontChar = rune(getParam(params, 0)[0])
-	}
+	font := letterParam(params, 0, Font0)
 	height := parseInt(getParam(params, 1), 30)
 	width := parseInt(getParam(params, 2), 0)
 
-	p.label.Add(NewChangeFont(Font(fontChar), height, width))
+	p.label.Add(NewChangeFont(font, height, width))
 }
 
 func (p *parser) parseFieldBlock(cmd sourceCommand) {
@@ -699,10 +788,7 @@ func (p *parser) parseFieldBlock(cmd sourceCommand) {
 	width := parseInt(getParam(params, 0), 0)
 	maxLines := parseInt(getParam(params, 1), 1)
 	lineSpacing := parseInt(getParam(params, 2), 0)
-	justification := JustifyLeft
-	if getParam(params, 3) != "" {
-		justification = Justification(getParam(params, 3)[0])
-	}
+	justification := letterParam(params, 3, JustifyLeft)
 	hangingIndent := parseInt(getParam(params, 4), 0)
 
 	fb := NewFieldBlock(width).
@@ -715,10 +801,7 @@ func (p *parser) parseFieldBlock(cmd sourceCommand) {
 
 func (p *parser) parseTextBlock(cmd sourceCommand) {
 	params := splitParams(cmd.text)
-	var orient Orientation
-	if getParam(params, 0) != "" {
-		orient = Orientation(getParam(params, 0)[0])
-	}
+	orient := letterParam(params, 0, Orientation(0))
 	width := parseInt(getParam(params, 1), 0)
 	height := parseInt(getParam(params, 2), 0)
 	p.label.Add(NewTextBlock(width, height).WithOrientation(orient))
@@ -759,18 +842,12 @@ func (p *parser) readBarcodeFieldData() (data string, ok bool) {
 
 func (p *parser) parseBarcodeCode128(cmd sourceCommand) {
 	params := splitParams(cmd.text)
-	orient := OrientationNormal
-	if getParam(params, 0) != "" {
-		orient = Orientation(getParam(params, 0)[0])
-	}
+	orient := letterParam(params, 0, OrientationNormal)
 	height := parseInt(getParam(params, 1), 0) // 0 means use ^BY height
-	printInterp := getParam(params, 2) != "N"
-	interpAbove := getParam(params, 3) == "Y"
-	checkDigit := getParam(params, 4) == "Y"
-	mode := Code128Auto
-	if getParam(params, 5) != "" {
-		mode = Code128Mode(getParam(params, 5)[0])
-	}
+	printInterp := letterParam(params, 2, 'Y') != 'N'
+	interpAbove := letterParam(params, 3, 'N') == 'Y'
+	checkDigit := letterParam(params, 4, 'N') == 'Y'
+	mode := letterParam(params, 5, Code128Auto)
 
 	// The data is the next ^FD or ^FV of the field. When another barcode or a
 	// graphic comes first, the barcode has no data here, and the renderer
@@ -792,10 +869,7 @@ func (p *parser) parseBarcodeQR(cmd sourceCommand) {
 	// Data format: ^FD[error_correction][mode],[data]^FS
 	// e.g., ^FDMA,HelloWorld^FS means Medium error correction, Auto mode, data "HelloWorld"
 	params := splitParams(cmd.text)
-	orient := OrientationNormal
-	if getParam(params, 0) != "" {
-		orient = Orientation(getParam(params, 0)[0])
-	}
+	orient := letterParam(params, 0, OrientationNormal)
 	model := QRCodeModel(parseInt(getParam(params, 1), 2))
 	magnification := parseInt(getParam(params, 2), 3)
 
@@ -846,10 +920,7 @@ func (p *parser) parseBarcodeDataMatrix(cmd sourceCommand) {
 	// d=columns, e=rows, f=format ID, g=escape char, h=aspect ratio
 	params := splitParams(cmd.text)
 
-	orient := OrientationNormal
-	if getParam(params, 0) != "" {
-		orient = Orientation(getParam(params, 0)[0])
-	}
+	orient := letterParam(params, 0, OrientationNormal)
 	height := parseInt(getParam(params, 1), 3)         // Default module size 3
 	qualityLevel := parseInt(getParam(params, 2), 200) // Default quality 200
 	columns := parseInt(getParam(params, 3), 0)        // Auto
@@ -883,15 +954,12 @@ func (p *parser) parseBarcodePDF417(cmd sourceCommand) {
 	// c=data columns (1-30), r=rows (3-90), t=truncate (Y/N)
 	params := splitParams(cmd.text)
 
-	orient := OrientationNormal
-	if getParam(params, 0) != "" {
-		orient = Orientation(getParam(params, 0)[0])
-	}
+	orient := letterParam(params, 0, OrientationNormal)
 	height := parseInt(getParam(params, 1), 50)       // Default height
 	securityLevel := parseInt(getParam(params, 2), 0) // Default security 0
 	dataColumns := parseInt(getParam(params, 3), 0)   // Auto
 	rows := parseInt(getParam(params, 4), 0)          // Auto
-	truncate := getParam(params, 5) == "Y"
+	truncate := letterParam(params, 5, 'N') == 'Y'
 
 	data, _ := p.readBarcodeFieldData()
 
@@ -916,14 +984,11 @@ func (p *parser) parseBarcodeAztec(cmd sourceCommand) {
 	// d=error correction/size, e=menu symbol (Y/N), f=symbols for append, g=ID
 	params := splitParams(cmd.text)
 
-	orient := OrientationNormal
-	if getParam(params, 0) != "" {
-		orient = Orientation(getParam(params, 0)[0])
-	}
+	orient := letterParam(params, 0, OrientationNormal)
 	magnification := parseInt(getParam(params, 1), 2)   // Default magnification 2
-	ecic := getParam(params, 2) == "Y"                  // Extended channel interpretation
+	ecic := letterParam(params, 2, 'N') == 'Y'          // Extended channel interpretation
 	errorCorrection := parseInt(getParam(params, 3), 0) // Default auto
-	menuSymbol := getParam(params, 4) == "Y"            // Menu symbol
+	menuSymbol := letterParam(params, 4, 'N') == 'Y'    // Menu symbol
 	symbolCount := parseInt(getParam(params, 5), 1)     // Structured append count
 	symbolID := getParam(params, 6)                     // Structured append ID
 
@@ -1012,10 +1077,7 @@ func (p *parser) parseGraphicBox(cmd sourceCommand) {
 	width := parseInt(getParam(params, 0), 1)
 	height := parseInt(getParam(params, 1), 1)
 	thickness := parseInt(getParam(params, 2), 1)
-	lineColor := LineColorBlack
-	if getParam(params, 3) != "" {
-		lineColor = LineColor(getParam(params, 3)[0])
-	}
+	lineColor := letterParam(params, 3, LineColorBlack)
 	cornerRadius := parseInt(getParam(params, 4), 0)
 
 	gb := NewGraphicBox(width, height, thickness).
@@ -1028,10 +1090,7 @@ func (p *parser) parseGraphicCircle(cmd sourceCommand) {
 	params := splitParams(cmd.text)
 	diameter := parseInt(getParam(params, 0), 1)
 	thickness := parseInt(getParam(params, 1), 1)
-	lineColor := LineColorBlack
-	if getParam(params, 2) != "" {
-		lineColor = LineColor(getParam(params, 2)[0])
-	}
+	lineColor := letterParam(params, 2, LineColorBlack)
 
 	gc := NewGraphicCircle(diameter, thickness).WithColor(lineColor)
 	p.label.Add(gc)
@@ -1042,17 +1101,10 @@ func (p *parser) parseGraphicDiagonalLine(cmd sourceCommand) {
 	width := parseInt(getParam(params, 0), 1)
 	height := parseInt(getParam(params, 1), 1)
 	thickness := parseInt(getParam(params, 2), 1)
-	lineColor := LineColorBlack
-	if getParam(params, 3) != "" {
-		lineColor = LineColor(getParam(params, 3)[0])
-	}
-	orient := DiagonalRightLeaning
-	if getParam(params, 4) == "L" {
-		orient = DiagonalLeftLeaning
-	}
+	lineColor := letterParam(params, 3, LineColorBlack)
 
 	gd := NewGraphicDiagonalLine(width, height, thickness).WithColor(lineColor)
-	if orient == DiagonalLeftLeaning {
+	if letterParam(params, 4, DiagonalRightLeaning) == DiagonalLeftLeaning {
 		gd.WithLeftLeaning()
 	}
 	p.label.Add(gd)
@@ -1063,10 +1115,7 @@ func (p *parser) parseGraphicEllipse(cmd sourceCommand) {
 	width := parseInt(getParam(params, 0), 1)
 	height := parseInt(getParam(params, 1), 1)
 	thickness := parseInt(getParam(params, 2), 1)
-	lineColor := LineColorBlack
-	if getParam(params, 3) != "" {
-		lineColor = LineColor(getParam(params, 3)[0])
-	}
+	lineColor := letterParam(params, 3, LineColorBlack)
 
 	ge := NewGraphicEllipse(width, height, thickness).WithColor(lineColor)
 	p.label.Add(ge)
@@ -1306,8 +1355,7 @@ func decompressGraphicFieldASCII(data string, bytesPerRow int) string {
 
 func (p *parser) parsePrintOrientation(cmd sourceCommand) {
 	params := splitParams(cmd.text)
-	if getParam(params, 0) != "" {
-		orient := PrintOrientation(getParam(params, 0)[0])
+	if orient := letterParam(params, 0, PrintOrientation(0)); orient != 0 {
 		p.label.SetPrintOrientation(orient)
 	}
 }

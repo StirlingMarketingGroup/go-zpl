@@ -27,6 +27,103 @@ func TestParseFieldJustifyAndTextBlock(t *testing.T) {
 	}
 }
 
+// The white space around a number or a letter parameter is not part of it,
+// so the indent of the next line is not the rotation of a ^A. A font letter
+// reads the same in either case. A ^A that leaves a size out takes the size
+// of its font.
+func TestParseFontCommands(t *testing.T) {
+	tests := []struct {
+		name string
+		src  string
+		want string // a command of the ZPL that the parsed label generates
+	}{
+		{"indented ^A with no parameter", "^XA\n  ^FO0,0\n  ^A0\n  ^FDX^FS\n^XZ", "^A0N,30,0"},
+		{"white space around the parameters of a ^A", "^XA^FO0,0^A0 R , 40 , 50 ^FDX^FS^XZ", "^A0R,40,50"},
+		{"indented ^FO with a justification", "^XA\n  ^FO780,280,1\n  ^FDX^FS\n^XZ", "^FO780,280,1"},
+		{"^A with only a height", "^XA^FO0,0^AEN,56^FDX^FS^XZ", "^AEN,56,15"},
+		{"^A with sizes of 0", "^XA^FO0,0^AfN,0,0^FDX^FS^XZ", "^AFN,26,13"},
+		{"lower-case ^CF letter", "^XA^CFd,36,20^FO0,0^FDX^FS^XZ", "^CFD,36,20"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := mustParse(t, tt.src).generatedZPL(); !strings.Contains(got, tt.want) {
+				t.Errorf("parsed label generates %q, want it to hold %s", got, tt.want)
+			}
+		})
+	}
+}
+
+// Two parameters are text, and keep the white space they are written with:
+// the escape character of ^BX, which can be a space, and the ID of ^BO.
+func TestParseKeepsLiteralParams(t *testing.T) {
+	label := mustParse(t, "^XA^FO0,0^BXN,4,200,0,0,6, ,1^FD 1010^FS^FO0,90^BON,3,N,0,N,2,LOT42 ^FDpart1^FS^XZ")
+	escapes, ids := make([]rune, 0, 1), make([]string, 0, 1)
+	for _, cmd := range label.Commands() {
+		switch barcode := cmd.(type) {
+		case *BarcodeDataMatrix:
+			escapes = append(escapes, barcode.EscapeChar)
+		case *BarcodeAztec:
+			ids = append(ids, barcode.SymbolID)
+		}
+	}
+	if !slices.Equal(escapes, []rune{' '}) {
+		t.Errorf("^BX escape characters %q, want one space", escapes)
+	}
+	if !slices.Equal(ids, []string{"LOT42 "}) {
+		t.Errorf("^BO IDs %q, want %q", ids, "LOT42 ")
+	}
+}
+
+// The format letter of ^GF reads the same in either case, so binary data
+// that holds a command is still skipped by its byte count: the first ^FS
+// here is the three bytes of the graphic.
+func TestParseLowerCaseGraphicFormat(t *testing.T) {
+	for _, format := range []string{"b", "c"} {
+		t.Run(format, func(t *testing.T) {
+			label := mustParse(t, "^XA^GF"+format+",3,3,1,^FS^FS^FO1,2^FDOK^FS^XZ")
+			graphic, ok := label.Commands()[0].(*GraphicField)
+			if !ok || string(graphic.BinaryData) != "^FS" {
+				t.Fatalf("the first command is %#v, want a graphic that holds ^FS", label.Commands()[0])
+			}
+			fields := label.Fields()
+			if len(fields) != 2 || fields[0].Kind != FieldGraphic || fields[1].Kind != FieldText || fields[1].Data != "OK" {
+				t.Errorf("fields %+v, want a graphic and the text OK", fields)
+			}
+		})
+	}
+}
+
+// A letter parameter reads the same in either case: each label here parses
+// to what its upper-case form parses to.
+func TestParseLetterParams(t *testing.T) {
+	for _, src := range []string{
+		"^XA^FWr^FO0,0^FD1^FS^XZ",
+		"^XA^POi^FO0,0^FD1^FS^XZ",
+		"^XA^CFd,36,20^FO0,0^FD1^FS^XZ",
+		"^XA^FO0,0^A0r,30,20^FD1^FS^XZ",
+		"^XA^FO0,0^FB200,2,0,c,0^FD1^FS^XZ",
+		"^XA^FO0,0^TBr,200,80^FD1^FS^XZ",
+		"^XA^FO0,0^BCr,80,n,y,y,a^FD1^FS^XZ",
+		"^XA^FO0,0^BQr,2,4^FD1^FS^XZ",
+		"^XA^FO0,0^BXr,4,200^FD1^FS^XZ",
+		"^XA^FO0,0^B7r,5,0,0,0,y^FD1^FS^XZ",
+		"^XA^FO0,0^BOr,4,y,0,y^FD1^FS^XZ",
+		"^XA^FO0,0^GB10,10,2,w^FS^XZ",
+		"^XA^FO0,0^GC10,2,w^FS^XZ",
+		"^XA^FO0,0^GD10,10,2,w,l^FS^XZ",
+		"^XA^FO0,0^GE10,10,2,w^FS^XZ",
+		"^XA^FO0,0^GFa,2,2,1,FFFF^FS^XZ",
+	} {
+		t.Run(src, func(t *testing.T) {
+			upper := strings.ToUpper(src)
+			got, want := mustParse(t, src).generatedZPL(), mustParse(t, upper).generatedZPL()
+			if got != want {
+				t.Errorf("parsed label generates %q, want what %s generates: %q", got, upper, want)
+			}
+		})
+	}
+}
+
 // labelFile is one label file the repository keeps.
 type labelFile struct {
 	path string

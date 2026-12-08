@@ -244,8 +244,11 @@ if err != nil {
 
 // Work with the parsed label. A parsed label writes its source back.
 fmt.Printf("Label has %d commands\n", len(label.Commands()))
+// Each field says what it is, where it is, and what font its text is in.
 for _, field := range label.Fields() {
-    fmt.Println(field.Data)
+    if field.Kind == zpl.FieldText && field.HasOrigin {
+        fmt.Println(field.X, field.Y, field.Font.Height, field.Data)
+    }
 }
 if err := label.SetFieldData(0, "New name"); err != nil {
     log.Fatal(err)
@@ -301,9 +304,13 @@ The renderer does not draw every command below yet. The known gaps:
 - A Z64 graphic in a label built in Go is read as hex and drawn wrongly. In parsed ZPL it is drawn right ([#70](https://github.com/StirlingMarketingGroup/go-zpl/issues/70)).
 - Only font 0 is drawn with shapes traced from Zebra prints. Fonts A to E are drawn with stand-in typefaces, and every other font with font 0's typeface ([#49](https://github.com/StirlingMarketingGroup/go-zpl/issues/49)).
 - `^FW` turns text whose font command asks for normal orientation, such as `^A0N` ([#73](https://github.com/StirlingMarketingGroup/go-zpl/issues/73)).
+- The font in force is not kept as a Zebra keeps it. A `^A` stays in force for the fields after it. A `^A` that gives no height is drawn at its font's own default height (30 dots for font 0), not at the `^CF` size. A `^A` of a font A to Z that gives no width is drawn at a fixed width for that font, not in proportion to its height. A `^CF` or `^FW` that leaves a part out sets that part back ([#87](https://github.com/StirlingMarketingGroup/go-zpl/issues/87)).
+- A `^A@`, which names a font file, and a `^A` with no font letter are not read: their text is drawn in the font in force ([#90](https://github.com/StirlingMarketingGroup/go-zpl/issues/90)).
 - Some parameters change nothing, such as the corner rounding of a box (`^GB`) and the hanging indent of a field block (`^FB`). [#71](https://github.com/StirlingMarketingGroup/go-zpl/issues/71) lists them.
 - The label home (`^LH`) does not move a field that has no `^FO` and no `^FT` ([#69](https://github.com/StirlingMarketingGroup/go-zpl/issues/69)).
+- A `^FT` that leaves a coordinate out is drawn with that coordinate at 0, not after the field before it ([#88](https://github.com/StirlingMarketingGroup/go-zpl/issues/88)).
 - `^CD` is not read: a label that changes the parameter delimiter is drawn wrongly ([#63](https://github.com/StirlingMarketingGroup/go-zpl/issues/63)).
+- `^MU` is not read: a label written in inches or millimetres is drawn as if its numbers were dots ([#91](https://github.com/StirlingMarketingGroup/go-zpl/issues/91)).
 - Text is read as code page 850 under `^CI0` to `^CI13`, as Windows-1252 under `^CI27` and as UTF-8 under every other set. The replaced characters of sets 0 to 12, the other code pages, and a `^CI` set before the label are not read ([#79](https://github.com/StirlingMarketingGroup/go-zpl/issues/79)).
 - `^POI` does not turn the image: the label is drawn the right way up.
 

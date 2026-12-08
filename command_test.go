@@ -97,7 +97,8 @@ func TestZeroOrientationWritesNoLetter(t *testing.T) {
 		})
 	}
 
-	// ^FW ends with its orientation, so a prefix would not see what follows.
+	// ^FW ends with a parameter that may be left out, so a prefix would not
+	// see what follows.
 	if got := (&FieldDirection{}).ZPL(); got != "^FW" {
 		t.Errorf("FieldDirection{}.ZPL() = %q, want %q", got, "^FW")
 	}

@@ -386,16 +386,17 @@ func writtenText(cmd sourceCommand) string {
 // through its ^FS, the text written after the ^FS, and the line break after
 // that.
 type sourceField struct {
-	start, end         int          // span in the source text
-	dataStart, dataEnd int          // the ^FD or ^FV data inside the span; set only when hasData
-	hasData            bool         // the field has a ^FD or ^FV command
-	closed             bool         // the field ends with ^FS
-	hexIndicator       byte         // the ^FH indicator the data is read with; 0 when it has none
-	characterSet       int          // the ^CI set in force where the data is read; set only when hasData
-	kind               FieldKind    // what the field is
-	hasOrigin, typeset bool         // as Field.HasOrigin and Field.Typeset
-	x, y               int          // as Field.X and Field.Y
-	font               ScalableFont // as Field.Font
+	start, end         int           // span in the source text
+	dataStart, dataEnd int           // the ^FD or ^FV data inside the span; set only when hasData
+	hasData            bool          // the field has a ^FD or ^FV command
+	closed             bool          // the field ends with ^FS
+	hexIndicator       byte          // the ^FH indicator the data is read with; 0 when it has none
+	characterSet       int           // the ^CI set in force where the data is read; set only when hasData
+	kind               FieldKind     // what the field is
+	hasOrigin, typeset bool          // as Field.HasOrigin and Field.Typeset
+	justification      Justification // as Field.Justification
+	x, y               int           // as Field.X and Field.Y
+	font               ScalableFont  // as Field.Font
 
 	characters     commandCharacters // the characters in force at start
 	dataCharacters commandCharacters // the characters the ^FD or ^FV was read with; set only when hasData
@@ -407,8 +408,8 @@ type sourceField struct {
 //
 // A field opens at its first field command and closes at ^FS. The other
 // commands open no field, so the ones written between two fields belong to
-// neither. A block starts at set 28, UTF-8, and at font 0 with no size, in
-// normal orientation, as the renderer does.
+// neither. A block starts at set 28, UTF-8, at font 0 with no size, in normal
+// orientation, and left-justified, as the renderer does.
 func sourceFields(commands []sourceCommand, blockEnd int) []sourceField {
 	var fields []sourceField
 	var field sourceField
@@ -423,6 +424,9 @@ func sourceFields(commands []sourceCommand, blockEnd int) []sourceField {
 	// when the field has none. The field's ^TB turns the text when it names
 	// a rotation.
 	defaultFont := ScalableFont{Font: Font0, Orientation: OrientationNormal}
+	// defaultJustify is the justification a ^FO or a ^FT with no z of its own
+	// takes, which ^FW sets.
+	defaultJustify := JustifyLeft
 	var fieldFont ScalableFont
 	var blockRotation Orientation // the rotation that the open field's last ^TB or ^FB names: 0 for a ^FB, and for a ^TB that names none
 
@@ -441,11 +445,15 @@ func sourceFields(commands []sourceCommand, blockEnd int) []sourceField {
 				defaultFont.Height, defaultFont.Width = cf.Height, cf.Width
 			}
 		case "FW":
-			if rotation := letterParam(splitParams(cmd), 0, Orientation(0)); rotation != 0 {
-				defaultFont.Orientation = rotation
+			fw := fieldDirection(cmd)
+			if fw.Orientation != 0 {
+				defaultFont.Orientation = fw.Orientation
 				// A ^FW after the field's ^A turns the field: the later of
 				// the two wins.
 				fieldFont.Orientation = 0
+			}
+			if fw.Justification != 0 {
+				defaultJustify = fw.Justification
 			}
 		}
 		if !open {
@@ -506,6 +514,10 @@ func sourceFields(commands []sourceCommand, blockEnd int) []sourceField {
 			// ^FO puts a coordinate it leaves out at 0. ^FT puts it after the
 			// field before, and only a printer knows where that field ends.
 			field.hasOrigin = !field.typeset || x != "" && y != ""
+			field.justification = fieldJustifyParam(getParam(params, 2))
+			if field.justification == 0 {
+				field.justification = defaultJustify
+			}
 		case "FD", "FV":
 			field.hasData = true
 			field.dataStart = textStart
@@ -809,18 +821,32 @@ func (p *parser) parseFieldTypeset(cmd sourceCommand) {
 	p.label.Add(NewFieldTypeset(x, y).WithJustification(fieldJustifyParam(getParam(params, 2))))
 }
 
-// fieldJustifyParam reads ^FO/^FT z. 1 is right; 0, 2, and empty stay unset.
+// fieldJustifyParam reads the z of ^FO, ^FT and ^FW. 1 is right. 0 is left,
+// and so is 2, automatic justification, for the left-to-right text that the
+// renderer draws. Any other value, and a z left out, gives none.
 func fieldJustifyParam(z string) Justification {
-	if strings.TrimSpace(z) == "1" {
+	switch strings.TrimSpace(z) {
+	case "1":
 		return JustifyRight
+	case "0", "2":
+		return JustifyLeft
 	}
 	return 0
 }
 
-func (p *parser) parseFieldDirection(cmd sourceCommand) {
+// fieldDirection reads a ^FW command as it is written. A rotation or a
+// justification that it leaves out is zero.
+func fieldDirection(cmd sourceCommand) FieldDirection {
 	params := splitParams(cmd)
-	orient := letterParam(params, 0, Orientation(0))
-	p.label.Add(NewFieldDirection(orient))
+	return FieldDirection{
+		Orientation:   letterParam(params, 0, Orientation(0)),
+		Justification: fieldJustifyParam(getParam(params, 1)),
+	}
+}
+
+func (p *parser) parseFieldDirection(cmd sourceCommand) {
+	fw := fieldDirection(cmd)
+	p.label.Add(&fw)
 }
 
 // fieldHexIndicator returns the indicator a ^FH command sets: the character

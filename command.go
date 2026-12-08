@@ -40,8 +40,9 @@ func (o Orientation) String() string {
 }
 
 // Justification is the alignment of text in a ^FB field block.
-// [FieldOrigin] and [FieldTypeset] take [JustifyLeft] or [JustifyRight] as
-// their z parameter, and leave the parameter out for any other value.
+// [FieldOrigin], [FieldTypeset] and [FieldDirection] take [JustifyLeft] or
+// [JustifyRight] as their z parameter, and leave the parameter out for any
+// other value.
 type Justification rune
 
 const (

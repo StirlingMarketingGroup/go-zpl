@@ -772,6 +772,118 @@ func TestShapePlacement(t *testing.T) {
 	}
 }
 
+// A ^FO or a ^FT with no z of its own takes the z of the last ^FW before it,
+// and one with its own z keeps it.
+func TestFieldDirectionJustifies(t *testing.T) {
+	pairs := [][2]string{
+		{"^XA^FW,1^FO400,100^A0N,40,40^FDRIGHT^FS^XZ", "^XA^FO400,100,1^A0N,40,40^FDRIGHT^FS^XZ"},
+		{"^XA^FW,1^FO400,100^BCN,60,N,N,N^FD123^FS^XZ", "^XA^FO400,100,1^BCN,60,N,N,N^FD123^FS^XZ"},
+		{"^XA^FW,1^FT400,200^GB100,50,3^FS^XZ", "^XA^FT400,200,1^GB100,50,3^FS^XZ"},
+		{"^XA^FWR,1^FO400,100^A0,40,40^FDRIGHT^FS^XZ", "^XA^FWR^FO400,100,1^A0,40,40^FDRIGHT^FS^XZ"},
+		{"^XA^FW,1^FO400,100,0^A0N,40,40^FDLEFT^FS^XZ", "^XA^FO400,100^A0N,40,40^FDLEFT^FS^XZ"},
+		{"^XA^FO400,100^FW,1^A0N,40,40^FDLEFT^FS^XZ", "^XA^FO400,100^A0N,40,40^FDLEFT^FS^XZ"},
+		// A ^FW with no z keeps the z in force, and one with a z of 0 or 2 sets left.
+		{"^XA^FW,1^FWR^FO400,100^A0,40,40^FDRIGHT^FS^XZ", "^XA^FWR^FO400,100,1^A0,40,40^FDRIGHT^FS^XZ"},
+		{"^XA^FW,1^FW,0^FO400,100^A0N,40,40^FDLEFT^FS^XZ", "^XA^FO400,100^A0N,40,40^FDLEFT^FS^XZ"},
+		{"^XA^FW,1^FW,2^FO400,100^A0N,40,40^FDLEFT^FS^XZ", "^XA^FO400,100^A0N,40,40^FDLEFT^FS^XZ"},
+		{"^XA^FW,1^FT400,200,0^GB100,50,3^FS^XZ", "^XA^FT400,200^GB100,50,3^FS^XZ"},
+		// A ^FB block keeps its own alignment.
+		{"^XA^FW,1^FO50,50^FB300,2^FDX^FS^XZ", "^XA^FO50,50^FB300,2^FDX^FS^XZ"},
+	}
+	for _, pair := range pairs {
+		t.Run(pair[0], func(t *testing.T) {
+			if !imagesEqual(renderLabel(t, pair[0]), renderLabel(t, pair[1])) {
+				t.Error("the field is not drawn as it is with its own z")
+			}
+		})
+	}
+	with := "^XA^FW,1^FO400,100^A0N,40,40^FDRIGHT^FS^XZ"
+	without := "^XA^FO400,100^A0N,40,40^FDRIGHT^FS^XZ"
+	if imagesEqual(renderLabel(t, with), renderLabel(t, without)) {
+		t.Error("^FW,1 draws the field as ^FO does with no z")
+	}
+
+	// ^FW's z lasts for its own label.
+	labels, err := zpl.ParseAll("^XA^FW,1^FO400,100^FDX^FS^XZ^XA^FO400,100^FDX^FS^XZ")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	images, err := New(zpl.DPI203).WithSize(812, 1218).RenderAll(labels)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	for i, same := range []string{"^XA^FO400,100,1^FDX^FS^XZ", "^XA^FO400,100^FDX^FS^XZ"} {
+		if !imagesEqual(images[i], renderLabel(t, same)) {
+			t.Errorf("label %d is not drawn as %s", i, same)
+		}
+	}
+}
+
+// A command writes a z for left and for right only. A built command that
+// holds another justification gives none, in the render as in its ZPL: the
+// field takes the one in force.
+func TestBuiltJustificationDrawsAsWritten(t *testing.T) {
+	right := func() *zpl.Label {
+		return zpl.NewLabel().Add(zpl.NewFieldDirection(0).WithJustification(zpl.JustifyRight))
+	}
+	tests := []struct {
+		name  string
+		label *zpl.Label
+	}{
+		{"^FO", right().Add(zpl.NewFieldOrigin(400, 100).WithJustification(zpl.JustifyCenter)).Add(zpl.NewFieldData("X"))},
+		{"^FT", right().Add(zpl.NewFieldTypeset(400, 100).WithJustification(zpl.JustifyCenter)).Add(zpl.NewFieldData("X"))},
+		{"^FW", right().Add(zpl.NewFieldDirection(0).WithJustification(zpl.JustifyCenter)).Add(zpl.NewFieldOrigin(400, 100)).Add(zpl.NewFieldData("X"))},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			built, err := New(zpl.DPI203).WithSize(812, 1218).Render(tt.label)
+			if err != nil {
+				t.Fatalf("render: %v", err)
+			}
+			if !imagesEqual(built, renderLabel(t, tt.label.ZPL())) {
+				t.Errorf("the built label is not drawn as its ZPL, %q", tt.label.ZPL())
+			}
+		})
+	}
+}
+
+// A ^TB block has no alignment of its own: in a right-justified field, each
+// line ends at the block's far side, in the block's reading direction. The
+// boxes are the renderer's own: no print has checked them (issue 65).
+func TestTextBlockJustification(t *testing.T) {
+	tests := []struct {
+		zpl                    string
+		xmin, xmax, ymin, ymax int
+	}{
+		{`^FO50,50^TBN,200,100^FDXX^FS`, 50, 93, 54, 83},
+		{`^FO50,50,1^TBN,200,100^FDXX^FS`, 207, 249, 54, 83},
+		{`^FW,1^FO50,50^TBN,200,100^FDXX^FS`, 207, 249, 54, 83},
+		{`^FO300,400,1^TBR,200,100^FDXX^FS`, 370, 399, 557, 599},
+		{`^FO300,400,1^TBI,200,100^FDXX^FS`, 300, 343, 470, 499},
+		{`^FO300,400,1^TBB,200,100^FDXX^FS`, 300, 329, 400, 443},
+		{`^FO50,50,1^TBN,200,100^FDAAAA BBBB CCCC^FS`, 64, 249, 54, 125},
+		{`^FT50,200,1^TBN,200,100^FDXX^FS`, 207, 249, 104, 133},
+		{`^FT300,400,1^TBI,200,100^FDXX^FS`, 100, 143, 470, 499},
+	}
+	for _, tt := range tests {
+		t.Run(tt.zpl, func(t *testing.T) {
+			got := darkBounds(t, "^XA^CF0,40"+tt.zpl+"^XZ")
+			want := image.Rect(tt.xmin, tt.ymin, tt.xmax+1, tt.ymax+1)
+			if !got.In(want.Inset(-3)) || !want.In(got.Inset(-3)) {
+				t.Errorf("dark pixels in %v, want %v within 3 dots", got, want)
+			}
+		})
+	}
+
+	// Each line ends at the far side, the short one as well as the long one.
+	img := renderLabel(t, "^XA^CF0,40^FO50,50,1^TBN,200,100^FDAAAA BBBB CCCC^FS^XZ")
+	for _, line := range []image.Rectangle{image.Rect(0, 54, 812, 94), image.Rect(0, 94, 812, 134)} {
+		if got := inkBounds(cropImage(img, line)); got.Empty() || got.Max.X < 247 || got.Max.X > 253 {
+			t.Errorf("the line in %v ends at %d, want 250 within 3 dots", line, got.Max.X)
+		}
+	}
+}
+
 // Each row of a diagonal is t dots wide, where the scan of
 // testdata/visual/ft_shapes shows a Zebra print ^GD64,40,4: R leans as "/"
 // and L as "\".
@@ -1381,13 +1493,13 @@ func TestTextIsDrawnInFieldFont(t *testing.T) {
 		"^XA^FO50,50^A0N,,40^FDHHHH^FS^XZ",
 		"^XA^CF0,60^CF0^FO50,50^FDHHHH^FS^XZ",
 		"^XA^CFD,40^CF,20^FO50,50^FDHHHH^FS^XZ",
-		"^XA^FWR^FW,1^FO50,50^A0,30,30^FDHHHH^FS^XZ",
+		"^XA^FWR^FW,0^FO50,50^A0,30,30^FDHHHH^FS^XZ",
 		"^XA^FWR^FO50,50^A0N,40,40^FDHHHH^FS^XZ",
 		"^XA^FWR^FO50,50^A0,40,40^FDHHHH^FS^XZ",
 		"^XA^FO50,50^A0N,40,40^FWB^FDHHHH^FS^XZ",
 		"^XA^CF,0,0,0^FO50,50^AdN,0,0^FDHHHH^FS^XZ",
 		"^XA^FO50,50^AFN,0,0^FDHHHH^FS^XZ",
-		"^XA^FWR^FO50,50^A0N,40,40^FW,1^FDHHHH^FS^XZ",
+		"^XA^FWR^FO50,50^A0N,40,40^FW,0^FDHHHH^FS^XZ",
 		"^XA^FO50,50^A0N,30,30^TBR,120,80^FB120,1^FDHHHH^FS^XZ",
 		"^XA^CFD,40^FO50,50^FB300,2^FDHHHH^FS^XZ",
 		"^XA^CF0,30,20^FO50,50^AEN^CFB,56,30^FDHHHH^FS^XZ",

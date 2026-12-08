@@ -335,7 +335,7 @@ The renderer does not draw every command below yet. The known gaps:
 - `^FH` - Hex escapes in field data (read when parsing; a built label writes them for a `^`, a `~` and a control character in its data)
 - `^FV` - Variable field data (read when parsing)
 - `^FR` - Field reverse
-- `^FW` - Field direction (the default rotation)
+- `^FW` - Field direction (the default rotation and justification)
 - `^FX` - Comment
 - `^RF` - RFID (the field data after it in its field draws nothing)
 

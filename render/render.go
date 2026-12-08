@@ -319,10 +319,15 @@ func (r *Renderer) RenderJPEG(label *zpl.Label, w io.Writer, quality int) error 
 type canvas struct {
 	img *image.RGBA
 
-	// Current position (set by ^FO or ^FT) and that field's z justification.
+	// Current position (set by ^FO or ^FT) and its justification: the
+	// command's own z, or the one in force. Like the position, it stays
+	// until the next ^FO or ^FT.
 	curX         int
 	curY         int
 	fieldJustify zpl.Justification
+	// The justification in force: what the last ^FW's z set, which a ^FO or
+	// a ^FT with no z of its own takes.
+	defaultJustify zpl.Justification
 
 	// Label home offset (set by ^LH)
 	homeX int
@@ -379,6 +384,7 @@ func newCanvas(width, height int) (*canvas, error) {
 			faceCacheCJK: make(map[int]font.Face),
 		},
 		defaultFont:        zpl.ScalableFont{Font: zpl.Font0, Orientation: zpl.OrientationNormal},
+		defaultJustify:     zpl.JustifyLeft,
 		charSet:            zpl.CharSetUTF8,
 		barcodeModuleWidth: 2, // Default module width
 		barcodeRatio:       3.0,
@@ -398,13 +404,13 @@ func (c *canvas) processCommand(cmd zpl.Command) {
 		c.curX = v.X + c.homeX
 		c.curY = v.Y + c.homeY
 		c.useBaseline = false
-		c.fieldJustify = v.Justification
+		c.fieldJustify = c.justification(v.Justification)
 
 	case *zpl.FieldTypeset:
 		c.curX = v.X + c.homeX
 		c.curY = v.Y + c.homeY
 		c.useBaseline = true
-		c.fieldJustify = v.Justification
+		c.fieldJustify = c.justification(v.Justification)
 
 	case *zpl.ScalableFont:
 		c.fieldFont = *v
@@ -436,6 +442,7 @@ func (c *canvas) processCommand(cmd zpl.Command) {
 			// A ^FW after the field's ^A turns the field: the later of the two wins.
 			c.fieldFont.Orientation = 0
 		}
+		c.defaultJustify = c.justification(v.Justification)
 
 	case *zpl.GraphicBox:
 		c.drawBox(v)
@@ -512,6 +519,16 @@ func (c *canvas) processCommand(cmd zpl.Command) {
 	}
 }
 
+// justification returns the justification that a ^FO, a ^FT or a ^FW gives
+// with z: left or right. The command writes no z for any other value, so for
+// one the justification is the one in force.
+func (c *canvas) justification(z zpl.Justification) zpl.Justification {
+	if z == zpl.JustifyLeft || z == zpl.JustifyRight {
+		return z
+	}
+	return c.defaultJustify
+}
+
 // drawPendingBarcode renders a pending barcode with the given data.
 func (c *canvas) drawPendingBarcode(data string) {
 	// The barcode belongs to the label, so the data goes into a copy.
@@ -575,7 +592,10 @@ func (c *canvas) drawText(text string) {
 
 	x := c.curX
 	y := c.curY
-	// z = 1 right-justifies a text field that has no block. A block ignores z.
+	// Right justification puts the right of a text field that has no block
+	// at its point: under ^FO the top right corner of its box, under ^FT the
+	// end of its baseline. A ^FB block keeps its own alignment, and
+	// drawTextBlock aligns a ^TB.
 	if c.fieldJustify == zpl.JustifyRight {
 		tw := c.fontMgr.measureTextWidth(text, textFont.Font, textFont.Height, textFont.Width)
 		switch textFont.Orientation {
@@ -664,6 +684,10 @@ func (c *canvas) drawFieldBlock(text string, block *zpl.FieldBlock, textFont zpl
 // drawTextBlock lays out a ^TB the way a Zebra ZP 450 prints it: lines sit
 // one font height apart, \& is literal text, and whatever passes the block's
 // edge is cut off.
+//
+// A ^TB has no alignment of its own. Zebra's guide: "Justification of ^TB
+// command comes from ^FO, ^FT, or ^FN command." So in a right-justified field
+// each line ends at the block's far side. No print has checked it (issue 65).
 func (c *canvas) drawTextBlock(text string, block *zpl.TextBlock, textFont zpl.ScalableFont) {
 	orient := textFont.Orientation
 	if block.Orientation != 0 {
@@ -701,16 +725,21 @@ func (c *canvas) drawTextBlock(text string, block *zpl.TextBlock, textFont zpl.S
 			break
 		}
 		tw := c.fontMgr.measureTextWidth(line, textFont.Font, textFont.Height, textFont.Width)
+		// The line starts this far along the block, in its reading direction.
+		indent := 0
+		if c.fieldJustify == zpl.JustifyRight {
+			indent = block.Width - tw
+		}
 		var lx, ly int
 		switch orient {
 		case zpl.OrientationRotated90:
-			lx, ly = area.Max.X-textFont.Height-down, area.Min.Y
+			lx, ly = area.Max.X-textFont.Height-down, area.Min.Y+indent
 		case zpl.OrientationRotated180:
-			lx, ly = area.Max.X-tw, area.Max.Y-textFont.Height-down
+			lx, ly = area.Max.X-tw-indent, area.Max.Y-textFont.Height-down
 		case zpl.OrientationRotated270:
-			lx, ly = area.Min.X+down, area.Max.Y-tw
+			lx, ly = area.Min.X+down, area.Max.Y-tw-indent
 		default:
-			lx, ly = area.Min.X, area.Min.Y+down
+			lx, ly = area.Min.X+indent, area.Min.Y+down
 		}
 		c.fontMgr.drawText(clipped, line, lx, ly, textFont.Font, textFont.Height, textFont.Width, orient, c.fieldReverse, false)
 	}

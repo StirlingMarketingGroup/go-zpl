@@ -99,11 +99,23 @@ func TestFieldTypeset(t *testing.T) {
 }
 
 func TestFieldDirection(t *testing.T) {
-	if got := NewFieldDirection(OrientationRotated90).ZPL(); got != "^FWR" {
-		t.Errorf("ZPL() = %s, want ^FWR", got)
+	tests := []struct {
+		name  string
+		field *FieldDirection
+		want  string
+	}{
+		{"rotated", NewFieldDirection(OrientationRotated90), "^FWR"},
+		{"none", &FieldDirection{}, "^FW"},
+		{"rotated and right", NewFieldDirection(OrientationRotated90).WithJustification(JustifyRight), "^FWR,1"},
+		{"left", &FieldDirection{Justification: JustifyLeft}, "^FW,0"},
+		{"center", &FieldDirection{Justification: JustifyCenter}, "^FW"},
 	}
-	if got := (&FieldDirection{}).ZPL(); got != "^FW" {
-		t.Errorf("ZPL() = %s, want ^FW", got)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.field.ZPL(); got != tt.want {
+				t.Errorf("ZPL() = %s, want %s", got, tt.want)
+			}
+		})
 	}
 }
 

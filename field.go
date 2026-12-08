@@ -226,7 +226,7 @@ func (f *FieldTypeset) ZPL() string {
 	return fmt.Sprintf("^FT%d,%d%s", f.X, f.Y, fieldJustifyZPL(f.Justification))
 }
 
-// fieldJustifyZPL is the ^FO/^FT z parameter. Right is 1, left is 0,
+// fieldJustifyZPL is the ^FO, ^FT and ^FW z parameter. Right is 1, left is 0,
 // and every other value is omitted.
 func fieldJustifyZPL(j Justification) string {
 	switch j {
@@ -264,11 +264,14 @@ func (f *FieldReverse) WriteTo(w io.Writer) (int64, error) {
 	return int64(n), err
 }
 
-// FieldDirection represents a ^FW command for setting default field rotation.
-// This affects all subsequent fields until changed. A zero Orientation names
-// no rotation and keeps the one in force.
+// FieldDirection represents a ^FW command: the default rotation and
+// justification of the fields after it. A zero Orientation names no rotation
+// and keeps the one in force. A Justification other than JustifyLeft and
+// JustifyRight names none and keeps the one in force. A ^FO or a ^FT with no
+// z of its own takes the justification in force.
 type FieldDirection struct {
-	Orientation Orientation
+	Orientation   Orientation
+	Justification Justification // JustifyLeft or JustifyRight; zero leaves the z parameter out
 }
 
 // NewFieldDirection creates a new field direction command.
@@ -276,9 +279,16 @@ func NewFieldDirection(orientation Orientation) *FieldDirection {
 	return &FieldDirection{Orientation: orientation}
 }
 
+// WithJustification sets the justification that a ^FO or a ^FT with no z of
+// its own takes.
+func (f *FieldDirection) WithJustification(j Justification) *FieldDirection {
+	f.Justification = j
+	return f
+}
+
 // ZPL returns the ZPL representation.
 func (f *FieldDirection) ZPL() string {
-	return fmt.Sprintf("^FW%s", f.Orientation)
+	return fmt.Sprintf("^FW%s%s", f.Orientation, fieldJustifyZPL(f.Justification))
 }
 
 // WriteTo writes the ZPL to the writer.

@@ -134,7 +134,9 @@ func ExampleLabel_Fields() {
 		fmt.Println(err)
 		return
 	}
-	for i, field := range label.Fields() {
+	fields := label.Fields()
+	for i := range fields {
+		field := &fields[i]
 		if field.Kind != zpl.FieldText {
 			fmt.Printf("%d %s\n", i, field.Kind)
 			continue

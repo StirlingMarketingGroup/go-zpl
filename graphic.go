@@ -7,11 +7,11 @@ import (
 
 // GraphicBox represents a ^GB command for drawing boxes/rectangles.
 type GraphicBox struct {
-	Width        int
-	Height       int
-	Thickness    int
+	Width        int // In dots
+	Height       int // In dots
+	Thickness    int // Line thickness in dots
 	Color        LineColor
-	CornerRadius int
+	CornerRadius int // Corner rounding, 0 to 8; the renderer ignores it
 }
 
 // NewGraphicBox creates a new graphic box command.
@@ -31,7 +31,9 @@ func (g *GraphicBox) WithColor(color LineColor) *GraphicBox {
 	return g
 }
 
-// WithCornerRadius sets the corner rounding radius.
+// WithCornerRadius sets the corner rounding. ZPL takes 0 (square) to 8 (the
+// most rounded), and WithCornerRadius does not check the value. The renderer
+// ignores it and draws square corners.
 func (g *GraphicBox) WithCornerRadius(radius int) *GraphicBox {
 	g.CornerRadius = radius
 	return g
@@ -176,6 +178,7 @@ func (g *GraphicEllipse) WriteTo(w io.Writer) (int64, error) {
 }
 
 // GraphicSymbol represents a ^GS command for printing symbols.
+// The renderer does not draw it yet.
 type GraphicSymbol struct {
 	Orientation Orientation
 	Height      int
@@ -227,7 +230,8 @@ const (
 	GraphicFieldASCII GraphicFieldFormat = 'A'
 	// GraphicFieldBinary is binary format (^GFB).
 	GraphicFieldBinary GraphicFieldFormat = 'B'
-	// GraphicFieldCompressed is compressed binary format (^GFC).
+	// GraphicFieldCompressed is compressed binary format (^GFC). The parser
+	// builds no graphic for it, and the renderer draws none.
 	GraphicFieldCompressed GraphicFieldFormat = 'C'
 )
 

@@ -7,7 +7,8 @@ func (l *Label) TextField(x, y int, font Font, height, width int, data string) *
 		Add(NewFieldData(data))
 }
 
-// TextFieldAt is a convenience method using unit conversion.
+// TextFieldAt adds text at x and y, given in unit. The font height and width
+// are in dots.
 func (l *Label) TextFieldAt(x, y float64, unit Unit, font Font, height, width int, data string) *Label {
 	return l.TextField(ToDots(x, unit, l.dpi), ToDots(y, unit, l.dpi), font, height, width, data)
 }
@@ -26,7 +27,8 @@ func (l *Label) Box(x, y, width, height, thickness int) *Label {
 		Add(NewGraphicBox(width, height, thickness))
 }
 
-// BoxAt adds a graphic box using unit conversion.
+// BoxAt adds a graphic box. x, y, width and height are given in unit, and
+// thickness is in dots.
 func (l *Label) BoxAt(x, y, width, height float64, unit Unit, thickness int) *Label {
 	return l.Box(
 		ToDots(x, unit, l.dpi),
@@ -68,7 +70,8 @@ func (l *Label) Code128(x, y int, data string, height int) *Label {
 		Add(NewBarcodeCode128(data, height))
 }
 
-// Code128At adds a Code 128 barcode using unit conversion.
+// Code128At adds a Code 128 barcode at x and y, given in unit. The height is
+// in dots.
 func (l *Label) Code128At(x, y float64, unit Unit, data string, height int) *Label {
 	return l.Code128(ToDots(x, unit, l.dpi), ToDots(y, unit, l.dpi), data, height)
 }
@@ -85,7 +88,8 @@ func (l *Label) QRCode(x, y int, data string, magnification int) *Label {
 		Add(NewBarcodeQR(data, magnification))
 }
 
-// QRCodeAt adds a QR code using unit conversion.
+// QRCodeAt adds a QR code at x and y, given in unit. The magnification is
+// the size of one module in dots.
 func (l *Label) QRCodeAt(x, y float64, unit Unit, data string, magnification int) *Label {
 	return l.QRCode(ToDots(x, unit, l.dpi), ToDots(y, unit, l.dpi), data, magnification)
 }
@@ -96,7 +100,8 @@ func (l *Label) DataMatrix(x, y int, data string, moduleSize int) *Label {
 		Add(NewBarcodeDataMatrix(data, moduleSize))
 }
 
-// PDF417 adds a PDF417 barcode at the specified position.
+// PDF417 adds a PDF417 barcode at the specified position. The height is
+// the height of one row in dots.
 func (l *Label) PDF417(x, y int, data string, height int) *Label {
 	return l.Add(NewFieldOrigin(x, y)).
 		Add(NewBarcodePDF417(data, height))

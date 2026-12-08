@@ -32,31 +32,44 @@ func (b *BarcodeDefault) WriteTo(w io.Writer) (int64, error) {
 	return int64(n), err
 }
 
-// Code128Mode represents the Code 128 subset mode.
+// Code128Mode is the mode parameter of ^BC.
 type Code128Mode rune
 
-// Code 128 modes.
+// The ^BC modes. ZPL defines N, U, A and D. A constant's name does not
+// always say what its mode does: read its comment. In every mode, data that
+// holds > escapes is encoded as they say.
 const (
-	Code128Auto    Code128Mode = 'N' // No mode selected (defaults to Subset B)
-	Code128UCC     Code128Mode = 'U' // UCC/EAN-128 mode
-	Code128SubsetA Code128Mode = 'A' // Auto mode (optimizes with Subset C for numeric runs)
-	Code128SubsetB Code128Mode = 'B' // Subset B explicitly
-	Code128SubsetC Code128Mode = 'C' // Subset C (numeric pairs only)
-	Code128SubsetD Code128Mode = 'D' // Subset D (reader programming)
+	// Code128Auto is mode N, no mode. The data is encoded in subset B.
+	Code128Auto Code128Mode = 'N'
+	// Code128UCC is mode U, UCC case mode. The renderer draws it as mode N.
+	Code128UCC Code128Mode = 'U'
+	// Code128SubsetA is mode A, automatic. The renderer encodes in subset C
+	// each run of four or more digits, and two digits that start the data.
+	Code128SubsetA Code128Mode = 'A'
+	// Code128SubsetB writes B, which is not a ZPL mode. The renderer draws
+	// it as mode N.
+	Code128SubsetB Code128Mode = 'B'
+	// Code128SubsetC writes C, which is not a ZPL mode. The renderer encodes
+	// an even number of digits in subset C, and draws any other data as
+	// mode N.
+	Code128SubsetC Code128Mode = 'C'
+	// Code128SubsetD is mode D, UCC/EAN mode. The renderer draws it as mode N.
+	Code128SubsetD Code128Mode = 'D'
 )
 
 // BarcodeCode128 represents a ^BC command for Code 128 barcodes.
 type BarcodeCode128 struct {
-	Orientation         Orientation
-	Height              int
-	PrintInterpretation bool // Print human-readable text below
-	InterpretationAbove bool // Print text above barcode
-	CheckDigit          bool // UCC check digit
+	Orientation         Orientation // The renderer draws every Code 128 barcode upright
+	Height              int         // Bar height in dots; 0 uses the ^BY height
+	PrintInterpretation bool        // Print human-readable text below
+	InterpretationAbove bool        // Print text above barcode
+	CheckDigit          bool        // UCC check digit
 	Mode                Code128Mode
 	Data                string
 }
 
-// NewBarcodeCode128 creates a new Code 128 barcode command.
+// NewBarcodeCode128 creates an upright Code 128 barcode in mode N, with the
+// interpretation line below the bars.
 func NewBarcodeCode128(data string, height int) *BarcodeCode128 {
 	return &BarcodeCode128{
 		Orientation:         OrientationNormal,
@@ -119,6 +132,7 @@ func (b *BarcodeCode128) WriteTo(w io.Writer) (int64, error) {
 }
 
 // BarcodeCode39 represents a ^B3 command for Code 39 barcodes.
+// The renderer does not draw it yet.
 type BarcodeCode39 struct {
 	Orientation         Orientation
 	CheckDigit          bool // Mod 43 check digit
@@ -207,13 +221,14 @@ const (
 type BarcodeQR struct {
 	Orientation         Orientation
 	Model               QRCodeModel
-	MagnificationFactor int // 1-10
+	MagnificationFactor int // 1-10: the size of one module in dots
 	ErrorCorrection     QRCodeErrorCorrection
-	MaskValue           int // 0-7, typically 7 (auto)
+	MaskValue           int // 0-7, default 7; neither the ZPL method nor the renderer uses it
 	Data                string
 }
 
-// NewBarcodeQR creates a new QR code command.
+// NewBarcodeQR creates a model 2 QR code with medium error correction.
+// Magnification is the size of one module in dots, from 1 to 10.
 func NewBarcodeQR(data string, magnification int) *BarcodeQR {
 	return &BarcodeQR{
 		Orientation:         OrientationNormal,
@@ -326,10 +341,10 @@ func (b *BarcodeDataMatrix) WriteTo(w io.Writer) (int64, error) {
 // BarcodePDF417 represents a ^B7 command for PDF417 barcodes.
 type BarcodePDF417 struct {
 	Orientation   Orientation
-	Height        int
+	Height        int  // Height of one row in dots; under 1, the renderer uses three times the module width
 	SecurityLevel int  // 0-8
-	DataColumns   int  // 1-30
-	Rows          int  // 3-90
+	DataColumns   int  // 1-30; 0 = automatic
+	Rows          int  // 3-90; 0 = automatic
 	Truncate      bool // Truncated PDF417
 	Data          string
 }
@@ -398,7 +413,7 @@ type BarcodeAztec struct {
 	Orientation     Orientation
 	Magnification   int  // 1-10, size of each module
 	ECICEnabled     bool // Extended Channel Interpretation
-	ECINumber       int  // ECI code page number
+	ECINumber       int  // ECI code page number; neither the ZPL method nor the renderer uses it
 	ErrorCorrection int  // Error correction percentage (0=default, 1-99=%, 101-104=layers, 201-232=size, 300=compact)
 	MenuSymbol      bool // Menu symbol (for mobile device linking)
 	SymbolCount     int  // Number of symbols for structured append
@@ -466,6 +481,7 @@ func (b *BarcodeAztec) WriteTo(w io.Writer) (int64, error) {
 }
 
 // BarcodeEAN13 represents a ^BE command for EAN-13 barcodes.
+// The renderer does not draw it yet.
 type BarcodeEAN13 struct {
 	Orientation         Orientation
 	Height              int
@@ -519,6 +535,7 @@ func (b *BarcodeEAN13) WriteTo(w io.Writer) (int64, error) {
 }
 
 // BarcodeUPCA represents a ^BU command for UPC-A barcodes.
+// The renderer does not draw it yet.
 type BarcodeUPCA struct {
 	Orientation         Orientation
 	Height              int
@@ -584,6 +601,7 @@ func (b *BarcodeUPCA) WriteTo(w io.Writer) (int64, error) {
 }
 
 // BarcodeInterleaved2of5 represents a ^B2 command for Interleaved 2 of 5 barcodes.
+// The renderer does not draw it yet.
 type BarcodeInterleaved2of5 struct {
 	Orientation         Orientation
 	Height              int

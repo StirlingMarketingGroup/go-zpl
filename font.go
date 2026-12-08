@@ -68,8 +68,8 @@ func (f *ScalableFont) WriteTo(w io.Writer) (int64, error) {
 // ChangeFont represents a ^CF command for changing the default font.
 type ChangeFont struct {
 	Font   Font
-	Height int
-	Width  int
+	Height int // Character height in dots
+	Width  int // Character width in dots
 }
 
 // NewChangeFont creates a new change font command.
@@ -93,6 +93,10 @@ func (f *ChangeFont) WriteTo(w io.Writer) (int64, error) {
 }
 
 // CharacterSet represents a ^CI command for character set selection.
+//
+// The renderer reads the text of a field as code page 850 under sets 0 to
+// 13, as Windows-1252 under set 27, and as UTF-8 under every other set and
+// when the label has no ^CI. It does not convert barcode data.
 type CharacterSet struct {
 	CharSet int
 }

@@ -103,6 +103,69 @@ func ExampleLabel_SetFieldData() {
 	// ^XA^FO50,50^A0N,30,30^FDWorld^FS^XZ
 }
 
+// ExampleLabel_Fields lists the fields of a parsed label. A box has no data.
+func ExampleLabel_Fields() {
+	src := `^XA
+^FO20,20^GB760,3,3^FS
+^FO50,50^A0N,30,30^FDWidget^FS
+^FO50,100^BCN,80^FD12345^FS
+^XZ`
+	label, err := zpl.Parse(src)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	for i, field := range label.Fields() {
+		fmt.Printf("%d %t %q\n", i, field.HasData, field.Data)
+	}
+	// Output:
+	// 0 false ""
+	// 1 true "Widget"
+	// 2 true "12345"
+}
+
+// ExampleLabel_InsertField adds a text field after the last field of a parsed
+// label. InsertField writes no line break after the field, so ^XZ follows it
+// on the same line.
+func ExampleLabel_InsertField() {
+	label, err := zpl.Parse("^XA\n^FO50,50^A0N,30,30^FDFirst^FS\n^XZ")
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	err = label.InsertField(1,
+		zpl.NewFieldOrigin(50, 100),
+		zpl.NewScalableFont(zpl.Font0, 30, 30),
+		zpl.NewFieldData("Second"))
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Println(label.ZPL())
+	// Output:
+	// ^XA
+	// ^FO50,50^A0N,30,30^FDFirst^FS
+	// ^FO50,100^A0N,30,30^FDSecond^FS^XZ
+}
+
+// ExampleLabel_DeleteField removes one field and leaves the rest of the label as it was.
+func ExampleLabel_DeleteField() {
+	label, err := zpl.Parse("^XA\n^FO50,50^A0N,30,30^FDKeep^FS\n^FO50,100^A0N,30,30^FDRemove^FS\n^XZ")
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	if err := label.DeleteField(1); err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Println(label.ZPL())
+	// Output:
+	// ^XA
+	// ^FO50,50^A0N,30,30^FDKeep^FS
+	// ^XZ
+}
+
 // ExampleParse parses a ZPL string into a Label.
 func ExampleParse() {
 	src := `^XA

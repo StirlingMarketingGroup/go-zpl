@@ -27,7 +27,9 @@ const (
 	OrientationRotated270 Orientation = 'B'
 )
 
-// Justification represents text justification in field blocks.
+// Justification is the alignment of text in a ^FB field block.
+// [FieldOrigin] and [FieldTypeset] take [JustifyLeft] or [JustifyRight] as
+// their z parameter, and leave the parameter out for any other value.
 type Justification rune
 
 const (
@@ -78,6 +80,7 @@ const (
 )
 
 // ToDots converts a measurement in the given unit to dots at the specified DPI.
+// It drops any fraction of a dot.
 func ToDots(value float64, unit Unit, dpi DPI) int {
 	switch unit {
 	case UnitDots:

@@ -20,7 +20,7 @@
 //	-height int
 //	      Label height in dots (0 = auto from ZPL)
 //	-format string
-//	      Output format: png or jpeg (default "png")
+//	      Output format: png or jpeg (default "png"); jpg is also accepted
 //	-quality int
 //	      JPEG quality (1-100) (default 90)
 //	-o string
@@ -37,7 +37,8 @@
 // ZPL with several labels gives one image for each label, numbered before
 // the extension: label-1.png, label-2.png. The numbers are padded to one
 // width, so ten labels give label-01.png to label-10.png. Stdout takes one
-// image, so several labels from stdin need -o.
+// image, so several labels from stdin need -o. ZPL with no label that prints
+// gives one blank image.
 //
 //	zplrender label.zpl
 //	zplrender -o output.png label.zpl
@@ -46,6 +47,10 @@
 //	zplrender -format jpeg label.zpl
 //	cat label.zpl | zplrender -o output.png
 //	zplrender -help
+//
+// Zplrender exits with 0 when every image was written or the help was shown,
+// with 2 when the flags could not be parsed, and with 1 for any other
+// failure.
 package main
 
 import (

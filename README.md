@@ -1,5 +1,11 @@
 # go-zpl
 
+[![Go Reference](https://pkg.go.dev/badge/github.com/StirlingMarketingGroup/go-zpl.svg)](https://pkg.go.dev/github.com/StirlingMarketingGroup/go-zpl)
+[![CI](https://github.com/StirlingMarketingGroup/go-zpl/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/StirlingMarketingGroup/go-zpl/actions/workflows/ci.yml?query=branch%3Amaster)
+[![Coverage](https://codecov.io/gh/StirlingMarketingGroup/go-zpl/branch/master/graph/badge.svg)](https://codecov.io/gh/StirlingMarketingGroup/go-zpl)
+[![License: MIT](https://img.shields.io/github/license/StirlingMarketingGroup/go-zpl)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/StirlingMarketingGroup/go-zpl)](https://github.com/StirlingMarketingGroup/go-zpl/releases/latest)
+
 A native Go library for generating, parsing, and rendering ZPL (Zebra Programming Language) commands for thermal label printers.
 
 ![Example UPS Label](testdata/visual/ups_import_control/baseline.png)
@@ -16,12 +22,12 @@ Everything runs locally - there are no servers or external API calls. The librar
 - Implements standard Go interfaces (`fmt.Stringer`, `io.WriterTo`, `encoding.TextMarshaler`)
 - Support for common ZPL elements:
   - Text fields with fonts and positioning
-  - Barcodes (Code 128, Code 39, QR codes, DataMatrix, PDF417, MaxiCode, EAN-13, UPC-A, etc.)
+  - Barcodes (Code 128, Code 39, QR codes, DataMatrix, PDF417, Aztec, MaxiCode, EAN-13, UPC-A, etc.)
   - Graphics (boxes, circles, ellipses, diagonal lines)
   - Field blocks and text formatting
 - **ZPL parsing** - Parse existing ZPL strings into Label objects
 - **Multi-page labels** - Parse and render ZPL with multiple labels (e.g., USPS APO continuation sheets)
-- **Local rendering** - Render labels to PNG images without external services
+- **Local rendering** - Render labels to PNG or JPEG images without external services. [Supported Commands](#supported-commands) lists what the renderer does not draw yet.
 
 ## Installation
 
@@ -31,13 +37,22 @@ Everything runs locally - there are no servers or external API calls. The librar
 go get github.com/StirlingMarketingGroup/go-zpl
 ```
 
+The full API, with runnable examples, is on pkg.go.dev:
+
+- [`zpl`](https://pkg.go.dev/github.com/StirlingMarketingGroup/go-zpl) builds, parses and edits labels.
+- [`render`](https://pkg.go.dev/github.com/StirlingMarketingGroup/go-zpl/render) draws a label as an image.
+
 ### CLI Tool
 
 ```bash
 go install github.com/StirlingMarketingGroup/go-zpl/cmd/zplrender@latest
 ```
 
-### Rust ([crates.io](https://crates.io/crates/zpl-rs))
+Every flag is in the [`zplrender` reference](https://pkg.go.dev/github.com/StirlingMarketingGroup/go-zpl/cmd/zplrender).
+
+### Rust
+
+[![crates.io](https://img.shields.io/crates/v/zpl-rs)](https://crates.io/crates/zpl-rs)
 
 ```toml
 [dependencies]
@@ -272,6 +287,20 @@ renderer.RenderPNG(label, f)
 
 ## Supported Commands
 
+The renderer does not draw every command below yet. The known gaps:
+
+- Code 39, EAN-13, UPC-A and Interleaved 2 of 5 barcodes, and graphic symbols (`^GS`), are not drawn. The render of a label built in Go leaves them out, and the render of parsed ZPL shows their data as plain text ([#44](https://github.com/StirlingMarketingGroup/go-zpl/issues/44), [#45](https://github.com/StirlingMarketingGroup/go-zpl/issues/45), [#46](https://github.com/StirlingMarketingGroup/go-zpl/issues/46), [#47](https://github.com/StirlingMarketingGroup/go-zpl/issues/47)).
+- A Code 128 barcode is always drawn upright, and `^FW` turns no barcode ([#72](https://github.com/StirlingMarketingGroup/go-zpl/issues/72)).
+- Code 128 modes U and D are drawn as mode N ([#68](https://github.com/StirlingMarketingGroup/go-zpl/issues/68)).
+- A compressed binary graphic (`^GFC`) is not drawn ([#64](https://github.com/StirlingMarketingGroup/go-zpl/issues/64)). Neither is a graphic recalled with `^XG` or `^IM` ([#48](https://github.com/StirlingMarketingGroup/go-zpl/issues/48)).
+- A Z64 graphic in a label built in Go is read as hex and drawn wrongly. In parsed ZPL it is drawn right ([#70](https://github.com/StirlingMarketingGroup/go-zpl/issues/70)).
+- Only font 0 is drawn with shapes traced from Zebra prints. Fonts A to E are drawn with stand-in typefaces, and every other font with font 0's typeface ([#49](https://github.com/StirlingMarketingGroup/go-zpl/issues/49)).
+- `^FW` turns text whose font command asks for normal orientation, such as `^A0N` ([#73](https://github.com/StirlingMarketingGroup/go-zpl/issues/73)).
+- Some parameters change nothing, such as the corner rounding of a box (`^GB`) and the hanging indent of a field block (`^FB`). [#71](https://github.com/StirlingMarketingGroup/go-zpl/issues/71) lists them.
+- The label home (`^LH`) does not move a field that has no `^FO` and no `^FT` ([#69](https://github.com/StirlingMarketingGroup/go-zpl/issues/69)).
+- `^CD` is not read: a label that changes the parameter delimiter is drawn wrongly ([#63](https://github.com/StirlingMarketingGroup/go-zpl/issues/63)).
+- `^POI` does not turn the image: the label is drawn the right way up.
+
 ### Label Control
 - `^XA` / `^XZ` - Start/end format
 - `^CC` / `~CC`, `^CT` / `~CT` - Change the caret and the tilde, the characters a command starts with (read when parsing; a built label always writes `^` and `~`)
@@ -290,7 +319,10 @@ renderer.RenderPNG(label, f)
 - `^FO` - Field origin
 - `^FT` - Field typeset
 - `^FD` / `^FS` - Field data / separator
+- `^FH`, `^FV` - Hex escapes in field data, and variable field data (read when parsing)
 - `^FR` - Field reverse
+- `^FW` - Field direction (the default rotation)
+- `^FX` - Comment
 
 ### Barcodes
 - `^BC` - Code 128
@@ -298,6 +330,7 @@ renderer.RenderPNG(label, f)
 - `^BQ` - QR Code
 - `^BX` - DataMatrix
 - `^B7` - PDF417
+- `^BO` - Aztec
 - `^BD` - MaxiCode
 - `^BE` - EAN-13
 - `^BU` - UPC-A
@@ -309,8 +342,9 @@ renderer.RenderPNG(label, f)
 - `^GC` - Graphic circle
 - `^GD` - Graphic diagonal line
 - `^GE` - Graphic ellipse
+- `^GF` - Graphic field (bitmap images)
 - `^GS` - Graphic symbol
 
 ## License
 
-MIT
+[MIT](LICENSE)

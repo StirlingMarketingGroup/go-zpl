@@ -30,6 +30,15 @@ jobs:
       - name: Download dependencies
         run: go mod download
 
+      # The PDF417 round-trip tests read the symbol back with ZXingReader, and
+      # in CI they fail without it. No version is named: apt installs the one
+      # this Ubuntu release ships. The MaxiCode round trips need cargo, which
+      # the runner image has.
+      - name: Install ZXingReader
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends zxing-cpp-tools
+
       - name: Run tests
         run: make test-coverage
 

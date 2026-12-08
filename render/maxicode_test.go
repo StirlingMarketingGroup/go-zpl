@@ -1,7 +1,7 @@
 package render
 
 import (
-	"errors"
+	"bytes"
 	"image"
 	"image/png"
 	"os"
@@ -14,7 +14,11 @@ import (
 )
 
 // maxicodeDecoderPath builds the Rust maxicode-decode binary and returns its
-// path. Skips the test if cargo is not available.
+// path.
+//
+// It skips the test when cargo is not installed. In CI it fails the test
+// instead: a round trip that skips there runs nowhere, and a change that
+// breaks the symbol would pass.
 //
 // It runs cargo every time, because a binary left by an earlier run may be
 // older than the tool's source or lock file. Cargo rebuilds only what
@@ -25,6 +29,9 @@ func maxicodeDecoderPath(t *testing.T) string {
 	t.Helper()
 
 	if _, err := exec.LookPath("cargo"); err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatal("cargo not found: CI must run the MaxiCode round-trip test (install Rust: https://rustup.rs)")
+		}
 		t.Skip("cargo not found, skipping MaxiCode round-trip test")
 	}
 
@@ -63,15 +70,12 @@ func decodeMaxiCode(t *testing.T, img image.Image) []byte {
 	}
 	tmp.Close()
 
+	var stderr bytes.Buffer
 	cmd := exec.Command(bin, tmp.Name())
+	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		stderr := ""
-		var ee *exec.ExitError
-		if errors.As(err, &ee) {
-			stderr = string(ee.Stderr)
-		}
-		t.Fatalf("maxicode-decode failed: %v\n%s", err, stderr)
+		t.Fatalf("maxicode-decode failed: %v\n%s", err, stderr.String())
 	}
 
 	return out

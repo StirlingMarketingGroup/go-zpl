@@ -120,6 +120,10 @@ Where appropriate, types should implement:
   - CI measures a package with its own tests only. A line in the root package needs a test in the root package: a `render` test does not count for it.
   - A line that no test can reach is a line to delete.
   - The commands under `cmd/` and the examples are outside the check, because no test can run a `main` function. Keep a `main` thin, and put what it does in a package that has tests.
+- **A test that needs a tool outside Go fails in CI when the tool is missing.** On your own machine it skips. A test that skips in CI runs nowhere, and the job stays green. The test tells CI apart by the `CI` environment variable, which GitHub sets on every runner.
+  - The PDF417 round trips need `ZXingReader`: `apt install zxing-cpp-tools`, or `brew install zxing-cpp`.
+  - The MaxiCode round trips need `cargo`.
+  - A workflow job that runs the Go tests installs `ZXingReader` first. `ci.yml`'s `test` job and `release.yml`'s `plan` job do.
 - Unit tests for all ZPL command generators
 - Unit tests for all ZPL command parsers
 - **Visual regression tests** comparing rendered output to reference images. After a render change you mean to keep, update the baselines: `UPDATE_VISUAL_BASELINE=1 go test ./render/ -run TestVisualRegression`

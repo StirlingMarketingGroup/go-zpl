@@ -274,6 +274,7 @@ renderer.RenderPNG(label, f)
 
 ### Label Control
 - `^XA` / `^XZ` - Start/end format
+- `^CC` / `~CC`, `^CT` / `~CT` - Change the caret and the tilde, the characters a command starts with (read when parsing; a built label always writes `^` and `~`)
 - `^PW` - Print width
 - `^LL` - Label length
 - `^LH` - Label home

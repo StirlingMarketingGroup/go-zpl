@@ -4,5 +4,12 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-rxing = { version = "0.8", features = ["image"] }
-image = "0.25"
+# This tool reads one MaxiCode from one PNG. Both crates have their default
+# features off, and the tool does without rxing's `image` feature, because
+# those bring in crates that RustSec lists as unmaintained: chrono-tz, core2,
+# paste and ttf-parser.
+#
+# rxing must be told what character set support to build. MaxiCode text
+# needs none.
+rxing = { version = "0.9", default-features = false, features = ["decoders", "maxicode", "no_character_set_support"] }
+image = { version = "0.25", default-features = false, features = ["png"] }

@@ -1,6 +1,6 @@
 use rxing::common::HybridBinarizer;
 use rxing::maxicode::MaxiCodeReader;
-use rxing::{BinaryBitmap, BufferedImageLuminanceSource, DecodeHints, Reader};
+use rxing::{BinaryBitmap, DecodeHints, Luma8LuminanceSource, Reader};
 use std::env;
 use std::io::Write;
 use std::process;
@@ -14,19 +14,22 @@ fn main() {
 
     let path = &args[1];
     let img = match image::open(path) {
-        Ok(img) => img,
+        Ok(img) => img.into_luma8(),
         Err(e) => {
             eprintln!("Failed to open image: {}", e);
             process::exit(1);
         }
     };
 
-    let lum = BufferedImageLuminanceSource::new(img);
+    let (width, height) = img.dimensions();
+    let lum = Luma8LuminanceSource::new(img.into_raw(), width, height)
+        .expect("a grey image holds one byte for each pixel");
     let mut bitmap = BinaryBitmap::new(HybridBinarizer::new(lum));
 
-    let mut hints = DecodeHints::default();
-    hints.PureBarcode = Some(true);
-    hints.TryHarder = Some(true);
+    let hints = DecodeHints {
+        TryHarder: Some(true),
+        ..Default::default()
+    };
 
     let mut reader = MaxiCodeReader::default();
     match reader.decode_with_hints(&mut bitmap, &hints) {

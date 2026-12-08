@@ -1224,6 +1224,7 @@ func TestFieldLeavesNextFieldAlone(t *testing.T) {
 		field string
 	}{
 		{name: "barcode", field: "^FO10,10^BCN,50,N^FD123^FS"},
+		{name: "Codabar", field: "^FO10,10^BKN,N,50,N^FD123^FS"},
 		{name: "reverse barcode", field: "^FO10,10^FR^BCN,50,N^FD123^FS"},
 		{name: "blank barcode", field: "^FO10,10^BCN,50,N^FD^FS"},
 		{name: "blank reverse barcode", field: "^FO10,10^FR^BCN,50,N^FD^FS"},
@@ -1244,6 +1245,13 @@ func TestFieldLeavesNextFieldAlone(t *testing.T) {
 		{name: "text block with nothing to draw", field: "^FO10,10^TBN,20,20^FN1^FS"},
 		{name: "font", field: "^FO10,10^A0R,20,20^FDSmall^FS"},
 		{name: "font with nothing to draw", field: "^FO10,10^A0R,20,20^FS"},
+		{name: "font after the field data", field: "^FO10,10^FDAbove^A0R,20,20^FS"},
+		{name: "reverse after the field data", field: "^FO10,10^FDAbove^FR^FS"},
+		{name: "field block after the field data", field: "^FO10,10^FDAbove^FB20,1^FS"},
+		{name: "barcode with no data before a graphic", field: "^FO10,10^BCN,50,N^GB1,1,1^FS"},
+		{name: "barcode with no data before a graphic and a comment", field: "^FO10,10^BCN,50,N^GB1,1,1^FX note^FS"},
+		{name: "PDF417 with no data before a graphic", field: "^FO10,10^B7N,5,2^GB1,1,1^FS"},
+		{name: "barcode with no data before another barcode", field: "^FO10,10^BCN,50,N^BCN,60,N^FD123^FS"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1387,8 +1395,9 @@ func TestFieldDirectionAndFontOrientation(t *testing.T) {
 	}
 }
 
-// A field the renderer does not draw yet still ends with its ^FS, so a ^A or
-// a ^FR before it does not reach the next field.
+// A field the renderer does not draw yet still ends with its ^FS, and so does
+// a field that a FieldGroup ends, so a ^A, a ^FR or a barcode with no
+// data before it does not reach the next field.
 func TestUndrawnFieldEndsItsField(t *testing.T) {
 	render := func(t *testing.T, label *zpl.Label) image.Image {
 		t.Helper()
@@ -1411,6 +1420,8 @@ func TestUndrawnFieldEndsItsField(t *testing.T) {
 		{"font before an Interleaved 2 of 5", zpl.NewScalableFont(zpl.Font0, 60, 60), zpl.NewBarcodeInterleaved2of5("1234", 50)},
 		{"font before a symbol", zpl.NewScalableFont(zpl.Font0, 60, 60), zpl.NewGraphicSymbol(zpl.SymbolCopyright, 20, 20)},
 		{"reverse before a Code 39", zpl.NewFieldReverse(), zpl.NewBarcodeCode39("123", 50)},
+		{"font before a field group that holds a nil", zpl.NewScalableFont(zpl.Font0, 60, 60), zpl.NewFieldGroup(nil, zpl.NewFieldReverse())},
+		{"Code 128 with no data in a field group", zpl.NewFieldReverse(), zpl.NewFieldGroup(zpl.NewBarcodeCode128("", 50))},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1421,6 +1432,34 @@ func TestUndrawnFieldEndsItsField(t *testing.T) {
 				t.Error("the text after this field draws differently than it does alone")
 			}
 		})
+	}
+}
+
+// A FieldGroup inside a FieldGroup is a field of its own: the built label
+// draws as its ZPL, parsed back, does.
+func TestNestedFieldGroupDrawsAsWritten(t *testing.T) {
+	label := zpl.NewLabel().Add(zpl.NewFieldGroup(
+		zpl.NewFieldGroup(zpl.NewScalableFont(zpl.Font0, 80, 80)),
+		zpl.NewFieldOrigin(10, 10), zpl.NewFieldData("HH")))
+	built, err := New(zpl.DPI203).WithSize(812, 1218).Render(label)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !imagesEqual(built, renderLabel(t, label.ZPL())) {
+		t.Error("the built label draws differently from its ZPL")
+	}
+}
+
+// An RFID field's data is written to the tag and draws nothing. The field
+// after it draws as it does alone.
+func TestRFIDFieldDrawsNothing(t *testing.T) {
+	if !imagesEqual(renderLabel(t, "^XA^FO10,10^A0N,40^RFW,H^FD1234^FS^XZ"), renderLabel(t, "^XA^XZ")) {
+		t.Error("an RFID field draws")
+	}
+	got := renderLabel(t, "^XA^FO10,10^A0N,40^RFW,H^FD1234^FS^FO10,100^FDName^FS^XZ")
+	want := renderLabel(t, "^XA^FO10,100^FDName^FS^XZ")
+	if !imagesEqual(got, want) {
+		t.Error("the field after an RFID field draws differently than it does alone")
 	}
 }
 

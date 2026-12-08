@@ -11,11 +11,12 @@ import (
 	zpl "github.com/StirlingMarketingGroup/go-zpl"
 )
 
-// TestAmazonShippingLabel covers the four renderer gaps fixed for GitHub issue #17:
-//  1. Setup-only ^XA…^XZ blocks are not emitted as blank pages
-//  2. ^FB field blocks honor \& hard breaks (and wrap)
-//  3. ^FH before a barcode ^FD is consumed (mid DataMatrix)
-//  4. ^GFA compressed ASCII decompresses to plain hex at parse time
+// TestAmazonShippingLabel checks the parsed commands and the render of the
+// Amazon shipping fixture:
+//  1. A setup-only ^XA…^XZ block is not a label.
+//  2. ^FB field blocks honor \& hard breaks, and wrap.
+//  3. A ^FH before a barcode's ^FD applies to its data (the mid DataMatrix).
+//  4. Compressed ^GFA data is read as plain hex.
 func TestAmazonShippingLabel(t *testing.T) {
 	zplPath := filepath.Join("..", "testdata", "amazon-shipping-label.zpl")
 	zplData, err := os.ReadFile(zplPath)
@@ -28,7 +29,7 @@ func TestAmazonShippingLabel(t *testing.T) {
 		t.Fatalf("ParseAll: %v", err)
 	}
 
-	// Fix 1: setup-only block filtered — exactly one label
+	// The setup-only block is no label: exactly one.
 	if len(labels) != 1 {
 		t.Fatalf("expected 1 label (setup block filtered), got %d", len(labels))
 	}
@@ -40,21 +41,27 @@ func TestAmazonShippingLabel(t *testing.T) {
 		graphics     []*zpl.GraphicField
 		addressFD    *zpl.FieldData
 	)
-	for _, cmd := range label.Commands() {
-		switch v := cmd.(type) {
-		case *zpl.BarcodeDataMatrix:
-			dataMatrices = append(dataMatrices, v)
-		case *zpl.GraphicField:
-			graphics = append(graphics, v)
-		case *zpl.FieldData:
-			// Address field: multi-line with \& hard breaks after hex decode
-			if strings.Contains(v.Data, `\&`) {
-				addressFD = v
+	var walk func([]zpl.Command)
+	walk = func(commands []zpl.Command) {
+		for _, cmd := range commands {
+			switch v := cmd.(type) {
+			case *zpl.FieldGroup:
+				walk(v.Commands)
+			case *zpl.BarcodeDataMatrix:
+				dataMatrices = append(dataMatrices, v)
+			case *zpl.GraphicField:
+				graphics = append(graphics, v)
+			case *zpl.FieldData:
+				// Address field: multi-line with \& hard breaks after hex decode
+				if strings.Contains(v.Data, `\&`) {
+					addressFD = v
+				}
 			}
 		}
 	}
+	walk(label.Commands())
 
-	// Fix 3: 5 DataMatrix barcodes — four plain + one hex-decoded tracking
+	// Five DataMatrix barcodes: four plain and one hex-decoded tracking number.
 	if len(dataMatrices) != 5 {
 		t.Fatalf("expected 5 DataMatrix barcodes, got %d", len(dataMatrices))
 	}
@@ -79,7 +86,7 @@ func TestAmazonShippingLabel(t *testing.T) {
 		t.Errorf("expected 1 DataMatrix with TBA333092102660 (hex-decoded via ^FH), got %d", tbaCount)
 	}
 
-	// Fix 4: 3 GraphicFields with expanded ASCII hex of TotalBytes*2 nibbles
+	// Three graphics, each with TotalBytes*2 digits of ASCII hex.
 	if len(graphics) != 3 {
 		t.Fatalf("expected 3 GraphicFields, got %d", len(graphics))
 	}
@@ -107,7 +114,7 @@ func TestAmazonShippingLabel(t *testing.T) {
 		}
 	}
 
-	// Fix 2: address FieldData retains literal \& so render-side split is exercised
+	// The address field data keeps its literal \& for the renderer to split.
 	if addressFD == nil {
 		t.Fatal("expected an address FieldData containing literal \\& after parse")
 	}
@@ -138,12 +145,11 @@ func TestAmazonShippingLabel(t *testing.T) {
 		t.Errorf("rendered image looks blank: only %d black pixels (want > 10000)", blackPixels)
 	}
 
-	// Mid DataMatrix at ^FO575,545^BXN,8,200,22,22 is 22 modules × 8 = 176×176 px.
-	// Assert black in the right-edge region past the old auto 16×8=128 px footprint
-	// (old right edge at x≈575+128=703; forced size extends to x≈575+176=751).
-	if !regionHasBlack(img, 640, 750, 545, 721) {
-		t.Error("mid DataMatrix right-edge region [640,750]×[545,721] has no black pixels; " +
-			"expected 22×22 symbol (176px) at ^FO575,545 to extend past old 128px footprint")
+	// The mid DataMatrix at ^FO575,545^BXN,8,200,22,22 is 22 modules of 8
+	// dots: 176 dots wide, to x=751. A 16-module symbol would end at x=703.
+	if !regionHasBlack(img, 703, 750, 545, 721) {
+		t.Error("the 22×22 DataMatrix at ^FO575,545 has no black pixels in [703,750]×[545,721]: " +
+			"its 176-dot width should reach past x=703")
 	}
 
 	// Golden-file check

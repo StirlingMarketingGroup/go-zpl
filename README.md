@@ -337,6 +337,7 @@ The renderer does not draw every command below yet. The known gaps:
 - `^FR` - Field reverse
 - `^FW` - Field direction (the default rotation)
 - `^FX` - Comment
+- `^RF` - RFID (the field data after it in its field draws nothing)
 
 ### Barcodes
 - `^BC` - Code 128
@@ -349,6 +350,7 @@ The renderer does not draw every command below yet. The known gaps:
 - `^BE` - EAN-13
 - `^BU` - UPC-A
 - `^B2` - Interleaved 2 of 5
+- `^BK` - ANSI Codabar
 - `^BY` - Barcode defaults
 
 ### Graphics

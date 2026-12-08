@@ -15,8 +15,8 @@ type Command interface {
 
 // Orientation represents the rotation of an element.
 // The zero Orientation names none. A ^A or a ^FW with it leaves the rotation
-// to the one in force. A Code 128, DataMatrix, PDF417 or Aztec barcode with
-// it follows the field direction (^FW).
+// to the one in force. A Code 128, Codabar, DataMatrix, PDF417 or Aztec
+// barcode with it follows the field direction (^FW).
 type Orientation rune
 
 const (

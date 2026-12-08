@@ -695,8 +695,9 @@ func (c *canvas) drawBarcode128(bc *zpl.BarcodeCode128, moduleWidth int) {
 	}
 }
 
-// drawBarcodeDefault stores barcode defaults on the canvas
+// setBarcodeDefault stores the ^BY defaults on the canvas.
 func (c *canvas) setBarcodeDefault(bd *zpl.BarcodeDefault) {
 	c.barcodeModuleWidth = bd.ModuleWidth
+	c.barcodeRatio = bd.WideToNarrowRatio
 	c.barcodeHeight = bd.Height
 }

@@ -143,23 +143,28 @@ type Field struct {
 	// set. A ^CF that names no font keeps the font. One that names no
 	// height and no width keeps both, and one that names either sets the
 	// other to 0. A ^FW that names no rotation keeps the rotation. With no
-	// ^CF and no ^FW, the default is font 0, 30 dots high, in normal
+	// ^CF and no ^FW, the default is font 0 with no size, in normal
 	// orientation, as the renderer starts. A printer keeps the ^CF and the
 	// ^FW it was last given.
 	//
-	// A field with a ^A has that font, at the height and the width the ^A
-	// gives. A ^A applies to its own field only. One that names no font has
-	// the default font, and one that names no orientation has the one ^FW
-	// set. The font of a ^A@, which names a font file, is '@': the file's
-	// name is in ZPL. A ^TB that names a rotation turns the text of its
-	// field, so that rotation is the Orientation.
+	// A field with a ^A has that font. A ^A applies to its own field only.
+	// One that names no font has the default font, and one that names no
+	// orientation has the one ^FW set. One that gives no height and no
+	// width has the default height and width: a ^A gives a size of 0 as no
+	// size. One that gives either has the height and the width as the ^A
+	// gives them, and the other is 0. A ^FW after the field's ^A turns the
+	// field: the later of the two wins. The font of a ^A@, which names a
+	// font file, is '@': the file's name is in ZPL. A ^TB that names a
+	// rotation turns the text of its field, so that rotation is the
+	// Orientation, unless a ^FB after it takes its place.
 	//
-	// A height or a width of 0 is one that the command does not give. A
-	// printer works it out from the other one, from the font, or from the
-	// ^CF.
+	// A size of 0 is one that no command gives, or that a ^CF gives as 0.
+	// With both 0 the text is the font's standard size: 30 dots high for
+	// font 0. A height of 0 follows the width, in the proportions of the
+	// standard size. A width of 0 follows the height: the renderer draws
+	// the font unstretched.
 	//
-	// The renderer does not draw all of this yet (issues 87 and 90): it
-	// keeps a ^A for the fields after it, and it does not read a ^A@.
+	// The renderer does not read a ^A@ or a ^A with no font letter (issue 90).
 	Font ScalableFont
 }
 

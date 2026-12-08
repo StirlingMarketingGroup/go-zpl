@@ -14,6 +14,8 @@ type Command interface {
 }
 
 // Orientation represents the rotation of an element.
+// The zero Orientation names none: a ^A or a ^FW with it leaves the rotation
+// to the one in force.
 type Orientation rune
 
 const (
@@ -26,6 +28,15 @@ const (
 	// OrientationRotated270 is 270° clockwise rotation.
 	OrientationRotated270 Orientation = 'B'
 )
+
+// String returns the letter that a command writes for the orientation. It is
+// empty for the zero Orientation, which names none.
+func (o Orientation) String() string {
+	if o == 0 {
+		return ""
+	}
+	return string(o)
+}
 
 // Justification is the alignment of text in a ^FB field block.
 // [FieldOrigin] and [FieldTypeset] take [JustifyLeft] or [JustifyRight] as

@@ -29,25 +29,61 @@ func TestParseFieldJustifyAndTextBlock(t *testing.T) {
 
 // The white space around a number or a letter parameter is not part of it,
 // so the indent of the next line is not the rotation of a ^A. A font letter
-// reads the same in either case. A ^A that leaves a size out takes the size
-// of its font.
+// reads the same in either case. A part a ^A leaves out is left out: no
+// orientation letter, and a size of 0.
 func TestParseFontCommands(t *testing.T) {
 	tests := []struct {
 		name string
 		src  string
 		want string // a command of the ZPL that the parsed label generates
 	}{
-		{"indented ^A with no parameter", "^XA\n  ^FO0,0\n  ^A0\n  ^FDX^FS\n^XZ", "^A0N,30,0"},
+		{"indented ^A with no parameter", "^XA\n  ^FO0,0\n  ^A0\n  ^FDX^FS\n^XZ", "^A0,0,0"},
 		{"white space around the parameters of a ^A", "^XA^FO0,0^A0 R , 40 , 50 ^FDX^FS^XZ", "^A0R,40,50"},
 		{"indented ^FO with a justification", "^XA\n  ^FO780,280,1\n  ^FDX^FS\n^XZ", "^FO780,280,1"},
-		{"^A with only a height", "^XA^FO0,0^AEN,56^FDX^FS^XZ", "^AEN,56,15"},
-		{"^A with sizes of 0", "^XA^FO0,0^AfN,0,0^FDX^FS^XZ", "^AFN,26,13"},
+		{"^A with only a height", "^XA^FO0,0^AEN,56^FDX^FS^XZ", "^AEN,56,0"},
+		{"^A with sizes of 0", "^XA^FO0,0^AfN,0,0^FDX^FS^XZ", "^AFN,0,0"},
 		{"lower-case ^CF letter", "^XA^CFd,36,20^FO0,0^FDX^FS^XZ", "^CFD,36,20"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := mustParse(t, tt.src).generatedZPL(); !strings.Contains(got, tt.want) {
 				t.Errorf("parsed label generates %q, want it to hold %s", got, tt.want)
+			}
+		})
+	}
+}
+
+// A font command is read as it is written: a part it leaves out is zero, and
+// a ^CF that names no height and no width sets OmitSize. Its ZPL reads back
+// the same. A field whose ^A draws nothing ends with an empty field data, so
+// the ^A does not reach the next field.
+func TestParseReadsFontCommandsAsWritten(t *testing.T) {
+	tests := []struct {
+		src  string
+		want []Command
+	}{
+		{"^XA^A0,30^XZ", []Command{&ScalableFont{Font: Font0, Height: 30}}},
+		{"^XA^AEN,56^XZ", []Command{&ScalableFont{Font: FontE, Orientation: OrientationNormal, Height: 56}}},
+		{"^XA^AdN^XZ", []Command{&ScalableFont{Font: FontD, Orientation: OrientationNormal}}},
+		{"^XA^CF0^XZ", []Command{&ChangeFont{Font: Font0, OmitSize: true}}},
+		{"^XA^CF,60^XZ", []Command{&ChangeFont{Height: 60}}},
+		{"^XA^CF,0,0,0^XZ", []Command{&ChangeFont{}}},
+		{"^XA^CFB,,20^XZ", []Command{&ChangeFont{Font: FontB, Width: 20}}},
+		{"^XA^FW,1^XZ", []Command{&FieldDirection{}}},
+		{"^XA^FWr^XZ", []Command{NewFieldDirection(OrientationRotated90)}},
+		{"^XA^FO10,10^A0N,20^FS^XZ", []Command{NewFieldOrigin(10, 10), NewScalableFont(Font0, 20, 0), NewFieldData("")}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.src, func(t *testing.T) {
+			if got := mustParse(t, tt.src).Commands(); !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("commands %#v, want %#v", got, tt.want)
+			}
+			written := "^XA"
+			for _, cmd := range tt.want {
+				written += cmd.ZPL()
+			}
+			if got := mustParse(t, written+"^XZ").Commands(); !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("%s reads back as %#v", written, got)
 			}
 		})
 	}
@@ -1139,6 +1175,7 @@ func roundTripInputs() []string {
 		"^XA^CD",
 		"^XA^CD\xe9^FO1\xe92^FDA^FS^XZ",
 		"^XA^CD^^FO1^2^FDA^FS^XZ",
+		"^XA^CF0^CF,60^FWR^FW,1^FO0,0^A0,30^FDX^FS^FO0,40^A0N,20^FS^XZ",
 		shapes.ZPL(),
 	}
 }

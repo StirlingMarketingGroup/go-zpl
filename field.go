@@ -135,7 +135,8 @@ func (f *FieldReverse) WriteTo(w io.Writer) (int64, error) {
 }
 
 // FieldDirection represents a ^FW command for setting default field rotation.
-// This affects all subsequent fields until changed.
+// This affects all subsequent fields until changed. A zero Orientation names
+// no rotation and keeps the one in force.
 type FieldDirection struct {
 	Orientation Orientation
 }
@@ -147,7 +148,7 @@ func NewFieldDirection(orientation Orientation) *FieldDirection {
 
 // ZPL returns the ZPL representation.
 func (f *FieldDirection) ZPL() string {
-	return fmt.Sprintf("^FW%c", f.Orientation)
+	return fmt.Sprintf("^FW%s", f.Orientation)
 }
 
 // WriteTo writes the ZPL to the writer.

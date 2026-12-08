@@ -71,6 +71,17 @@ A test label of five QR codes: one with no magnification, one at magnification 1
 **Features demonstrated:**
 - `^BQ` - Magnification left out and above 10, and manual input outside its character mode
 
+### visual/qr_mask_survey/label.zpl
+
+A test label of 40 QR codes, S1 to S40, to find how a Zebra picks a QR code's mask. Every value on it is made up. A caption above each code gives its number.
+
+`scan.png` is the label printed on a UPS ZP230d at 203 dpi, scanned at 600 dpi and scaled to 203 dpi. The stock's notice runs over the top row. A test reads 35 of the codes and checks that the renderer draws the same data codewords and, where it picks the same mask, the same modules. A second print gave the same mask and codewords for every code both scans read, so the printer's choice is fixed, but its rule is not yet known ([#128](https://github.com/StirlingMarketingGroup/go-zpl/issues/128)).
+
+Codes S31 to S40 hold field data that Zebra's guide does not allow. `MM,Aa@b` prints `A0B`, `MM,X12` prints `12`, and `MM,B0010abc` prints `abc`. S37 printed nothing. S38 and S39 are printer firmware faults, not rules to copy.
+
+**Features demonstrated:**
+- `^BQ` - the mask a Zebra picks, and manual input outside its character mode
+
 ## Adding New Test Data
 
 When adding new ZPL samples:

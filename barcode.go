@@ -247,14 +247,16 @@ type BarcodeQR struct {
 	// Data: M, manual input, when it is true, and A, automatic input, when it
 	// is false. With manual input, Data is one or more parts separated by
 	// commas, each starting with its character mode: N, A, K, or B and four
-	// digits. A B part holds exactly that many bytes, commas included:
-	// N0123456789,A12AABB,B0006qrcode. A Zebra reads a small letter in an A
-	// part as its capital, and each byte of an N part as its value less '0'.
-	// The renderer draws nothing for a part with no character mode, an
-	// unknown one or no data, for a byte count that is not four digits or is
-	// larger than the bytes left, for a byte part that is not followed by a
-	// comma or the end, for an A part with a character outside its 45, or
-	// for a K part with a byte pair outside the QR standard's Kanji ranges.
+	// digits. A B part holds that many bytes, commas included:
+	// N0123456789,A12AABB,B0006qrcode. A Zebra reads any other first byte, a
+	// comma too, as A. It reads a small letter in an A part as its capital
+	// and any other byte outside the 45 as 0, each byte of an N part as its
+	// value less '0', a byte count past the data as the bytes left, and a
+	// part with no data as an empty one. The renderer does the same. It draws
+	// nothing for no Data at all, for a byte count that is not four digits,
+	// for a byte part that is not followed by a comma or the end, or for a K
+	// part that is odd or has a byte pair outside the QR standard's Kanji
+	// ranges.
 	ManualInput bool
 	// MixedMode is the mixed mode switch (D) that the ZPL method writes
 	// first, before the error correction level. It is nil when the field

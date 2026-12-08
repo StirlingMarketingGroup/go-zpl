@@ -86,31 +86,70 @@ func readQR(t *testing.T, img image.Image, crop image.Rectangle) qrRead {
 }
 
 // Each QR code a Zebra printed holds the data codewords that the renderer
-// draws for its label, at the same level and module size. Where the printer
-// took mask 0, the renderer's, every module matches; the rule for the other
-// masks is issue 128.
+// draws for its label, at the same level and module size. Where the renderer
+// takes the printer's mask, every module matches; sameMask says where it does.
+// The printer's own rule for the mask is issue 128.
+//
+// The survey rows leave out S22 and S25, which read only from the scan at 600
+// dpi, and S37 to S39, which TestQRCodeSwitchesNotDrawn holds.
 func TestQRCodeScans(t *testing.T) {
 	tests := []struct {
-		dir   string
-		drawn image.Rectangle // the code in our render of label.zpl
-		scan  image.Rectangle // the code in scan.png
+		dir      string
+		drawn    image.Rectangle // the code in our render of label.zpl
+		scan     image.Rectangle // the code in scan.png
+		sameMask bool
 	}{
-		{"qr_switches", image.Rect(36, 56, 144, 164), image.Rect(33, 121, 146, 234)},
-		{"qr_switches", image.Rect(436, 56, 544, 164), image.Rect(432, 121, 545, 234)},
-		{"qr_switches", image.Rect(36, 286, 144, 394), image.Rect(33, 351, 146, 464)},
-		{"qr_switches", image.Rect(436, 286, 544, 394), image.Rect(432, 351, 545, 464)},
-		{"qr_switches", image.Rect(36, 516, 144, 624), image.Rect(33, 581, 164, 712)},
-		{"qr_switches", image.Rect(436, 516, 544, 624), image.Rect(432, 581, 563, 712)},
-		{"qr_switches", image.Rect(36, 746, 144, 854), image.Rect(33, 811, 146, 924)},
-		{"qr_switches", image.Rect(436, 746, 544, 854), image.Rect(432, 811, 549, 924)},
-		{"qr_switches", image.Rect(36, 976, 144, 1084), image.Rect(33, 1041, 150, 1154)},
-		{"qr_switches", image.Rect(436, 976, 544, 1084), image.Rect(432, 1041, 549, 1154)},
-		{"qr_switches_2", image.Rect(36, 56, 104, 124), image.Rect(27, 125, 111, 208)},
-		{"qr_switches_2", image.Rect(436, 56, 654, 274), image.Rect(425, 122, 674, 371)},
-		{"qr_switches_2", image.Rect(36, 446, 144, 554), image.Rect(30, 517, 143, 631)},
-		{"qr_switches_2", image.Rect(436, 446, 544, 554), image.Rect(428, 517, 543, 631)},
-		{"qr_switches_2", image.Rect(36, 726, 144, 834), image.Rect(30, 797, 143, 911)},
-		{"turned_barcodes", image.Rect(640, 720, 703, 783), image.Rect(645, 742, 710, 807)},
+		{"qr_switches", image.Rect(36, 56, 144, 164), image.Rect(33, 121, 146, 234), true},
+		{"qr_switches", image.Rect(436, 56, 544, 164), image.Rect(432, 121, 545, 234), true},
+		{"qr_switches", image.Rect(36, 286, 144, 394), image.Rect(33, 351, 146, 464), true},
+		{"qr_switches", image.Rect(436, 286, 544, 394), image.Rect(432, 351, 545, 464), true},
+		{"qr_switches", image.Rect(36, 516, 144, 624), image.Rect(33, 581, 164, 712), false},
+		{"qr_switches", image.Rect(436, 516, 544, 624), image.Rect(432, 581, 563, 712), false},
+		{"qr_switches", image.Rect(36, 746, 144, 854), image.Rect(33, 811, 146, 924), true},
+		{"qr_switches", image.Rect(436, 746, 544, 854), image.Rect(432, 811, 549, 924), false},
+		{"qr_switches", image.Rect(36, 976, 144, 1084), image.Rect(33, 1041, 150, 1154), true},
+		{"qr_switches", image.Rect(436, 976, 544, 1084), image.Rect(432, 1041, 549, 1154), true},
+		{"qr_switches_2", image.Rect(36, 56, 104, 124), image.Rect(27, 125, 111, 208), false},
+		{"qr_switches_2", image.Rect(436, 56, 654, 274), image.Rect(425, 122, 674, 371), true},
+		{"qr_switches_2", image.Rect(36, 446, 144, 554), image.Rect(30, 517, 143, 631), false},
+		{"qr_switches_2", image.Rect(436, 446, 544, 554), image.Rect(428, 517, 543, 631), true},
+		{"qr_switches_2", image.Rect(36, 726, 144, 834), image.Rect(30, 797, 143, 911), true},
+		{"turned_barcodes", image.Rect(640, 720, 703, 783), image.Rect(645, 742, 710, 807), true},
+		{"qr_mask_survey", image.Rect(16, 48, 120, 152), image.Rect(16, 108, 136, 223), false},       // S1
+		{"qr_mask_survey", image.Rect(176, 48, 280, 152), image.Rect(175, 108, 295, 223), true},      // S2
+		{"qr_mask_survey", image.Rect(336, 48, 440, 152), image.Rect(334, 108, 454, 223), false},     // S3
+		{"qr_mask_survey", image.Rect(496, 48, 600, 152), image.Rect(492, 108, 612, 223), true},      // S4
+		{"qr_mask_survey", image.Rect(656, 48, 760, 152), image.Rect(651, 108, 771, 223), false},     // S5
+		{"qr_mask_survey", image.Rect(16, 196, 120, 300), image.Rect(16, 254, 136, 369), false},      // S6
+		{"qr_mask_survey", image.Rect(176, 196, 280, 300), image.Rect(175, 254, 295, 369), true},     // S7
+		{"qr_mask_survey", image.Rect(336, 196, 440, 300), image.Rect(334, 254, 454, 369), false},    // S8
+		{"qr_mask_survey", image.Rect(496, 196, 600, 300), image.Rect(492, 254, 612, 369), true},     // S9
+		{"qr_mask_survey", image.Rect(656, 196, 760, 300), image.Rect(651, 254, 771, 369), true},     // S10
+		{"qr_mask_survey", image.Rect(16, 344, 120, 448), image.Rect(16, 399, 136, 514), true},       // S11: masks 0 and 4 tie, and the print has the first
+		{"qr_mask_survey", image.Rect(176, 344, 280, 448), image.Rect(175, 399, 295, 514), false},    // S12
+		{"qr_mask_survey", image.Rect(336, 344, 440, 448), image.Rect(334, 399, 454, 514), true},     // S13
+		{"qr_mask_survey", image.Rect(496, 344, 600, 448), image.Rect(492, 399, 612, 514), true},     // S14
+		{"qr_mask_survey", image.Rect(656, 344, 760, 448), image.Rect(651, 399, 771, 514), false},    // S15
+		{"qr_mask_survey", image.Rect(16, 492, 120, 596), image.Rect(16, 545, 136, 660), true},       // S16
+		{"qr_mask_survey", image.Rect(176, 492, 280, 596), image.Rect(175, 545, 295, 660), true},     // S17
+		{"qr_mask_survey", image.Rect(336, 492, 440, 596), image.Rect(334, 545, 454, 660), true},     // S18
+		{"qr_mask_survey", image.Rect(496, 492, 600, 596), image.Rect(492, 545, 612, 660), false},    // S19
+		{"qr_mask_survey", image.Rect(656, 492, 760, 596), image.Rect(651, 545, 771, 660), false},    // S20
+		{"qr_mask_survey", image.Rect(16, 640, 120, 744), image.Rect(16, 691, 136, 806), false},      // S21
+		{"qr_mask_survey", image.Rect(336, 640, 440, 744), image.Rect(334, 691, 454, 806), true},     // S23
+		{"qr_mask_survey", image.Rect(496, 640, 600, 744), image.Rect(492, 691, 612, 806), false},    // S24
+		{"qr_mask_survey", image.Rect(16, 788, 120, 892), image.Rect(16, 837, 136, 952), false},      // S26
+		{"qr_mask_survey", image.Rect(176, 788, 280, 892), image.Rect(175, 837, 295, 952), true},     // S27
+		{"qr_mask_survey", image.Rect(336, 788, 440, 892), image.Rect(334, 837, 454, 952), false},    // S28
+		{"qr_mask_survey", image.Rect(496, 788, 600, 892), image.Rect(492, 837, 612, 952), false},    // S29
+		{"qr_mask_survey", image.Rect(656, 788, 760, 892), image.Rect(651, 837, 771, 952), false},    // S30
+		{"qr_mask_survey", image.Rect(16, 936, 120, 1040), image.Rect(16, 982, 136, 1097), true},     // S31
+		{"qr_mask_survey", image.Rect(176, 936, 280, 1040), image.Rect(175, 982, 295, 1097), true},   // S32
+		{"qr_mask_survey", image.Rect(336, 936, 440, 1040), image.Rect(334, 982, 454, 1097), true},   // S33
+		{"qr_mask_survey", image.Rect(496, 936, 600, 1040), image.Rect(492, 982, 612, 1097), true},   // S34
+		{"qr_mask_survey", image.Rect(656, 936, 760, 1040), image.Rect(651, 982, 771, 1097), false},  // S35
+		{"qr_mask_survey", image.Rect(16, 1084, 120, 1188), image.Rect(16, 1128, 136, 1243), true},   // S36
+		{"qr_mask_survey", image.Rect(656, 1084, 760, 1188), image.Rect(651, 1128, 771, 1243), true}, // S40
 	}
 	renders, scans := map[string]image.Image{}, map[string]image.Image{}
 	for _, tt := range tests {
@@ -136,10 +175,10 @@ func TestQRCodeScans(t *testing.T) {
 			if d := drawn.moduleSize - printed.moduleSize; d < -0.25 || d > 0.25 {
 				t.Errorf("drew %.2f dots a module, the print has %.2f", drawn.moduleSize, printed.moduleSize)
 			}
-			if drawn.mask != 0 {
-				t.Errorf("drew mask %d, want 0", drawn.mask)
+			if (drawn.mask == printed.mask) != tt.sameMask {
+				t.Errorf("drew mask %d, the print has mask %d; want the same %t", drawn.mask, printed.mask, tt.sameMask)
 			}
-			if printed.mask != 0 {
+			if !tt.sameMask {
 				return
 			}
 			if drawn.modules.GetWidth() != printed.modules.GetWidth() {
@@ -193,6 +232,27 @@ func TestQRCodeSwitchesScan(t *testing.T) {
 		{"^FDMM,N12AB", "1372", "M", -1, -1, 1},
 		// Two Kanji in Shift JIS, 0x935F and 0xE4AA.
 		{"^FH^FDHM,K_93_5F_E4_AA", "点茗", "H", -1, -1, 1},
+		// A Zebra reads the first byte of a part as its mode whatever it is:
+		// N, B and K are theirs, and any other byte, a comma too, is
+		// alphanumeric. In an alphanumeric part a byte outside the 45 is 0.
+		// A byte count past the data takes the bytes left, and a part with
+		// no data is an empty segment. A row marked S is that code on the
+		// survey label in testdata/visual/qr_mask_survey, as a Zebra printed
+		// it.
+		{"^FDMM,X12", "12", "M", -1, -1, 1},       // S33
+		{"^FDMM,Aa@b", "A0B", "M", -1, -1, 1},     // S31
+		{"^FDMM,B0010abc", "abc", "M", -1, -1, 1}, // S34
+		{"^FDMM,N1,", "1", "M", -1, -1, 1},        // S36
+		{"^FDMM,N1,,A2", "1A2", "M", -1, -1, 1},   // S35
+		{"^FDMM,N", "", "M", -1, -1, 1},           // S40
+		{"^FH^FDMM,A_C4_B1", "00", "M", -1, -1, 1},
+		{"^FDMM,,N1", "N1", "M", -1, -1, 1},
+		{"^FDMM,,,", "", "M", -1, -1, 1},
+		{"^FDMM,A", "", "M", -1, -1, 1},
+		{"^FDMM,K", "", "M", -1, -1, 1},
+		{"^FDMM,B0000", "", "M", -1, -1, 1},
+		{"^FDMM,N,B0000", "", "M", -1, -1, 1},
+		{"^FDMM,N1,A", "1", "M", -1, -1, 1},
 		// Automatic input in version 11, where a byte segment's count is 16
 		// bits: the split is one byte segment, 2,580 bits of the 2,592 that
 		// version 11 holds at level L.
@@ -202,9 +262,6 @@ func TestQRCodeSwitchesScan(t *testing.T) {
 		t.Run(tt.fieldData, func(t *testing.T) {
 			img := renderLabel(t, "^XA^FO40,40^BQN,2,8"+tt.fieldData+"^FS^XZ")
 			read := readQR(t, img, inkBounds(img))
-			if read.mask != 0 {
-				t.Errorf("drew mask %d, want 0", read.mask)
-			}
 			if read.GetText() != tt.text {
 				t.Errorf("read %q, want %q", read.GetText(), tt.text)
 			}
@@ -221,32 +278,21 @@ func TestQRCodeSwitchesScan(t *testing.T) {
 	}
 }
 
-// A QR code whose switches or data cannot be read as the guide gives them
-// draws nothing.
+// These QR codes draw nothing. On the survey label in
+// testdata/visual/qr_mask_survey, a Zebra printed nothing for S37, mixed mode
+// symbol 5 of 4. For S38, two switches and no data, it read past the field
+// data, and for S39, ASCII in a Kanji part, it printed a code that no reader
+// decodes: these are printer firmware faults, not rules to copy. The other
+// rows draw nothing by choice: no print shows what a Zebra does with them.
 func TestQRCodeSwitchesNotDrawn(t *testing.T) {
 	tests := []struct {
 		name      string
 		fieldData string
 	}{
-		{"an unknown character mode", "^FDMM,X12"},
-		{"a character outside the alphanumeric set", "^FDMM,Aa@b"},
-		{"a dotless i, which Unicode folds to I", "^FH^FDMM,A_C4_B1"},
-		{"a long s, which Unicode folds to S", "^FH^FDMM,A_C5_BF"},
 		{"a byte count of three digits", "^FDMM,B001"},
 		{"a byte count with a sign", "^FDMM,B+001a"},
-		{"a byte count past the data", "^FDMM,B0010abc"},
 		{"bytes past the count", "^FDMM,B0002abcd"},
 		{"no part", "^FDMM,"},
-		{"a comma after the last part", "^FDMM,N1,"},
-		{"a comma before the first part", "^FDMM,,N1"},
-		{"two commas between parts", "^FDMM,N1,,A2"},
-		{"commas and no part", "^FDMM,,,"},
-		{"a numeric part with no data", "^FDMM,N"},
-		{"an alphanumeric part with no data", "^FDMM,A"},
-		{"a Kanji part with no data", "^FDMM,K"},
-		{"a byte part of no bytes", "^FDMM,B0000"},
-		{"parts with no data", "^FDMM,N,B0000"},
-		{"a part with no data after one with data", "^FDMM,N1,A"},
 		{"half a Kanji", "^FH^FDMM,K_93"},
 		{"ASCII in a Kanji part", "^FH^FDMM,K_41_42"},
 		{"a Kanji whose second byte is below 0x40", "^FH^FDMM,K_82_30"},
@@ -257,6 +303,7 @@ func TestQRCodeSwitchesNotDrawn(t *testing.T) {
 		{"mixed mode with 1 symbol", "^FDD01018F,LA,X"},
 		{"mixed mode with 17 symbols", "^FDD01178F,LA,X"},
 		{"switches and no data", "^FDMA,"},
+		{"two switches and no data", "^FDAB"},
 		{"one digit more than the largest symbol holds", "^FDLM,N" + strings.Repeat("1", 7090)},
 		{"one digit more than the largest symbol holds, automatic input", "^FDLA," + strings.Repeat("1", 7090)},
 	}
@@ -323,7 +370,7 @@ func TestQRCodeMagnification(t *testing.T) {
 }
 
 // Each part of a QR code's manual input becomes a segment in the character
-// mode the label names, and automatic input is one automaticText. A reader
+// mode of its first byte, and automatic input is one automaticText. A reader
 // gives the text and not the modes, so the segments are checked here.
 func TestQRSegments(t *testing.T) {
 	header := structuredAppend{Code: 3, Divisions: 4, Parity: 0x0C}
@@ -364,6 +411,36 @@ func TestQRSegments(t *testing.T) {
 			[]coding.Encoding{kanji("\x93\x5f\xe4\xaa")},
 		},
 		{
+			"a byte outside the 45 as 0",
+			zpl.BarcodeQR{ManualInput: true, Data: "Aa@b"},
+			[]coding.Encoding{coding.Alpha("A0B")},
+		},
+		{
+			"an unknown mode as alphanumeric",
+			zpl.BarcodeQR{ManualInput: true, Data: "X12"},
+			[]coding.Encoding{coding.Alpha("12")},
+		},
+		{
+			"a comma as the mode",
+			zpl.BarcodeQR{ManualInput: true, Data: "N1,,A2"},
+			[]coding.Encoding{numeric("1"), coding.Alpha("A2")},
+		},
+		{
+			"a comma after the last part",
+			zpl.BarcodeQR{ManualInput: true, Data: "N1,"},
+			[]coding.Encoding{numeric("1"), coding.Alpha("")},
+		},
+		{
+			"a mode with no data",
+			zpl.BarcodeQR{ManualInput: true, Data: "K"},
+			[]coding.Encoding{kanji("")},
+		},
+		{
+			"a byte count past the data",
+			zpl.BarcodeQR{ManualInput: true, Data: "B0010abc"},
+			[]coding.Encoding{coding.String("abc")},
+		},
+		{
 			"automatic input in mixed mode",
 			zpl.BarcodeQR{MixedMode: mixedMode, Data: "012345678912AABBqrcode"},
 			[]coding.Encoding{header, automaticText("012345678912AABBqrcode")},
@@ -377,6 +454,39 @@ func TestQRSegments(t *testing.T) {
 			}
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("segments %#v, want %#v", got, tt.want)
+			}
+		})
+	}
+}
+
+// qrPenalty adds the first two penalty rules of ISO/IEC 18004: a run of five
+// modules of one color scores 3 and each module past five 1 more, in rows and
+// in columns, and each 2 by 2 block of one color scores 3.
+func TestQRPenalty(t *testing.T) {
+	tests := []struct {
+		name string
+		rows []string
+		want int
+	}{
+		{"no run of five and no block", []string{"#.#.#.", ".#.#.#", "#.#.#.", ".#.#.#", "#.#.#.", ".#.#.#"}, 0},
+		{"runs of four and 9 blocks", []string{"....", "....", "....", "...."}, 9 * 3},
+		{"one row of five", []string{"#####.", ".#.#.#", "#.#.#.", ".#.#.#", "#.#.#.", ".#.#.#"}, 3},
+		{"one column of five", []string{"#.#.#.", "##.#.#", "#.#.#.", "##.#.#", "#.#.#.", ".#.#.#"}, 3},
+		{"6 rows and 6 columns of six, and 25 blocks", []string{"######", "######", "######", "######", "######", "######"}, 12*4 + 25*3},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			n := len(tt.rows)
+			code := &coding.Code{Bitmap: make([]byte, n), Size: n, Stride: 1}
+			for y, row := range tt.rows {
+				for x := 0; x < n; x++ {
+					if row[x] == '#' {
+						code.Bitmap[y] |= 0x80 >> x
+					}
+				}
+			}
+			if got := qrPenalty(code); got != tt.want {
+				t.Errorf("penalty %d, want %d", got, tt.want)
 			}
 		})
 	}

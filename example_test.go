@@ -84,6 +84,22 @@ func ExampleLabel_Add() {
 	// ^XZ
 }
 
+// ExampleLabel_Box draws a box and a line across it. Each shape is a field
+// of its own.
+func ExampleLabel_Box() {
+	label := zpl.NewLabel().
+		Box(10, 10, 380, 280, 2).
+		HorizontalLine(10, 150, 380, 2)
+	fmt.Println(label)
+	// Output:
+	// ^XA
+	// ^FO10,10
+	// ^GB380,280,2,B,0^FS
+	// ^FO10,150
+	// ^GB380,2,2,B,0^FS
+	// ^XZ
+}
+
 // ExampleLabel_SetFieldData lists fields and replaces one field's data.
 func ExampleLabel_SetFieldData() {
 	src := "^XA^FO50,50^A0N,30,30^FDHello^FS^XZ"

@@ -16,17 +16,17 @@ func TestGraphicBox(t *testing.T) {
 		{
 			name:    "basic box",
 			box:     NewGraphicBox(100, 50, 2),
-			wantZPL: "^GB100,50,2,B,0",
+			wantZPL: "^GB100,50,2,B,0^FS",
 		},
 		{
 			name:    "box with white color",
 			box:     NewGraphicBox(100, 50, 2).WithColor(LineColorWhite),
-			wantZPL: "^GB100,50,2,W,0",
+			wantZPL: "^GB100,50,2,W,0^FS",
 		},
 		{
 			name:    "box with rounded corners",
 			box:     NewGraphicBox(100, 50, 2).WithCornerRadius(5),
-			wantZPL: "^GB100,50,2,B,5",
+			wantZPL: "^GB100,50,2,B,5^FS",
 		},
 	}
 
@@ -48,12 +48,12 @@ func TestGraphicCircle(t *testing.T) {
 		{
 			name:    "basic circle",
 			circle:  NewGraphicCircle(100, 3),
-			wantZPL: "^GC100,3,B",
+			wantZPL: "^GC100,3,B^FS",
 		},
 		{
 			name:    "white circle",
 			circle:  NewGraphicCircle(50, 1).WithColor(LineColorWhite),
-			wantZPL: "^GC50,1,W",
+			wantZPL: "^GC50,1,W^FS",
 		},
 	}
 
@@ -75,17 +75,17 @@ func TestGraphicDiagonalLine(t *testing.T) {
 		{
 			name:    "basic diagonal",
 			line:    NewGraphicDiagonalLine(100, 100, 2),
-			wantZPL: "^GD100,100,2,B,R",
+			wantZPL: "^GD100,100,2,B,R^FS",
 		},
 		{
 			name:    "left leaning diagonal",
 			line:    NewGraphicDiagonalLine(100, 100, 2).WithLeftLeaning(),
-			wantZPL: "^GD100,100,2,B,L",
+			wantZPL: "^GD100,100,2,B,L^FS",
 		},
 		{
 			name:    "white diagonal",
 			line:    NewGraphicDiagonalLine(50, 75, 1).WithColor(LineColorWhite),
-			wantZPL: "^GD50,75,1,W,R",
+			wantZPL: "^GD50,75,1,W,R^FS",
 		},
 	}
 
@@ -107,12 +107,12 @@ func TestGraphicEllipse(t *testing.T) {
 		{
 			name:    "basic ellipse",
 			ellipse: NewGraphicEllipse(100, 50, 2),
-			wantZPL: "^GE100,50,2,B",
+			wantZPL: "^GE100,50,2,B^FS",
 		},
 		{
 			name:    "white ellipse",
 			ellipse: NewGraphicEllipse(80, 40, 3).WithColor(LineColorWhite),
-			wantZPL: "^GE80,40,3,W",
+			wantZPL: "^GE80,40,3,W^FS",
 		},
 	}
 

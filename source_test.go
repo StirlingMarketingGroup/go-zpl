@@ -725,6 +725,87 @@ func TestFieldCharacterSet(t *testing.T) {
 	})
 }
 
+// A built label reads back with the fields it was built with: each shape
+// writes the ^FS that ends its field.
+func TestBuiltShapesReadBackAsFields(t *testing.T) {
+	textField := Field{
+		ZPL: "^FO100,10\n^A0N,30,30\n^FDName^FS\n", X: 100, Y: 10, HasOrigin: true, Kind: FieldText,
+		HasData: true, Data: "Name", CharacterSet: CharSetUTF8, Font: ScalableFont{Font0, OrientationNormal, 30, 30},
+	}
+	tests := []struct {
+		name  string
+		label *Label
+		zpl   string
+		want  []Field
+	}{
+		{
+			name:  "box",
+			label: NewLabel().Box(10, 20, 50, 60, 2).TextField(100, 10, Font0, 30, 30, "Name"),
+			zpl:   "^XA\n^FO10,20\n^GB50,60,2,B,0^FS\n^FO100,10\n^A0N,30,30\n^FDName^FS\n^XZ\n",
+			want:  []Field{{ZPL: "^FO10,20\n^GB50,60,2,B,0^FS\n", X: 10, Y: 20, HasOrigin: true, Kind: FieldGraphic}, textField},
+		},
+		{
+			name:  "circle",
+			label: NewLabel().Circle(10, 20, 50, 2).TextField(100, 10, Font0, 30, 30, "Name"),
+			zpl:   "^XA\n^FO10,20\n^GC50,2,B^FS\n^FO100,10\n^A0N,30,30\n^FDName^FS\n^XZ\n",
+			want:  []Field{{ZPL: "^FO10,20\n^GC50,2,B^FS\n", X: 10, Y: 20, HasOrigin: true, Kind: FieldGraphic}, textField},
+		},
+		{
+			name:  "diagonal line",
+			label: NewLabel().Add(NewFieldOrigin(10, 20)).Add(NewGraphicDiagonalLine(50, 60, 2)).TextField(100, 10, Font0, 30, 30, "Name"),
+			zpl:   "^XA\n^FO10,20\n^GD50,60,2,B,R^FS\n^FO100,10\n^A0N,30,30\n^FDName^FS\n^XZ\n",
+			want:  []Field{{ZPL: "^FO10,20\n^GD50,60,2,B,R^FS\n", X: 10, Y: 20, HasOrigin: true, Kind: FieldGraphic}, textField},
+		},
+		{
+			name:  "ellipse",
+			label: NewLabel().Add(NewFieldOrigin(10, 20)).Add(NewGraphicEllipse(50, 60, 2)).TextField(100, 10, Font0, 30, 30, "Name"),
+			zpl:   "^XA\n^FO10,20\n^GE50,60,2,B^FS\n^FO100,10\n^A0N,30,30\n^FDName^FS\n^XZ\n",
+			want:  []Field{{ZPL: "^FO10,20\n^GE50,60,2,B^FS\n", X: 10, Y: 20, HasOrigin: true, Kind: FieldGraphic}, textField},
+		},
+		{
+			name: "a reversed circle between a box and text",
+			label: NewLabel().
+				Add(NewFieldOrigin(10, 10)).Add(NewGraphicBox(50, 50, 50)).
+				Add(NewFieldOrigin(20, 20)).Add(NewFieldReverse()).Add(NewGraphicCircle(20, 2)).
+				TextField(100, 10, Font0, 30, 30, "Name"),
+			zpl: "^XA\n^FO10,10\n^GB50,50,50,B,0^FS\n^FO20,20\n^FR\n^GC20,2,B^FS\n^FO100,10\n^A0N,30,30\n^FDName^FS\n^XZ\n",
+			want: []Field{
+				{ZPL: "^FO10,10\n^GB50,50,50,B,0^FS\n", X: 10, Y: 10, HasOrigin: true, Kind: FieldGraphic},
+				{ZPL: "^FO20,20\n^FR\n^GC20,2,B^FS\n", X: 20, Y: 20, HasOrigin: true, Kind: FieldGraphic},
+				textField,
+			},
+		},
+		{
+			name:  "a shape as the last field",
+			label: NewLabel().TextField(100, 10, Font0, 30, 30, "Name").Box(10, 20, 50, 60, 2),
+			zpl:   "^XA\n^FO100,10\n^A0N,30,30\n^FDName^FS\n^FO10,20\n^GB50,60,2,B,0^FS\n^XZ\n",
+			want:  []Field{textField, {ZPL: "^FO10,20\n^GB50,60,2,B,0^FS\n", X: 10, Y: 20, HasOrigin: true, Kind: FieldGraphic}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.label.ZPL(); got != tt.zpl {
+				t.Errorf("ZPL\n got %q\nwant %q", got, tt.zpl)
+			}
+			parsed := mustParse(t, tt.label.ZPL())
+			if got := spanlessFields(t, parsed); !slices.Equal(got, tt.want) {
+				t.Errorf("fields\n got %#v\nwant %#v", got, tt.want)
+			}
+			// The parsed label has the commands it was built with.
+			if got := parsed.generatedZPL(); got != tt.zpl {
+				t.Errorf("the parsed label generates\n got %q\nwant %q", got, tt.zpl)
+			}
+			// The last field is closed, so a new field can follow it.
+			if err := parsed.InsertField(len(tt.want), NewFieldOrigin(1, 2), NewFieldData("Z")); err != nil {
+				t.Fatal(err)
+			}
+			if got := len(parsed.Fields()); got != len(tt.want)+1 {
+				t.Errorf("fields after the insert: %d, want %d", got, len(tt.want)+1)
+			}
+		})
+	}
+}
+
 func TestSetFieldData(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -1105,11 +1186,40 @@ func TestInsertField(t *testing.T) {
 			want:  "^XA^FO0,0^FDA^FS^FO0,10^FDB^FS^FO1,1^FDZ^FS^XZ",
 		},
 		{
-			name:  "box gets separator",
+			name:  "box",
 			src:   src,
 			index: 2,
 			cmds:  box,
 			want:  "^XA^FO0,0^FDA^FS^FO0,10^FDB^FS^FO8,9^GB4,5,1,B,0^FS^XZ",
+		},
+		{
+			name:  "circle",
+			src:   src,
+			index: 2,
+			cmds:  []Command{NewFieldOrigin(8, 9), NewGraphicCircle(4, 1)},
+			want:  "^XA^FO0,0^FDA^FS^FO0,10^FDB^FS^FO8,9^GC4,1,B^FS^XZ",
+		},
+		{
+			name:  "diagonal line",
+			src:   src,
+			index: 2,
+			cmds:  []Command{NewFieldOrigin(8, 9), NewGraphicDiagonalLine(4, 5, 1)},
+			want:  "^XA^FO0,0^FDA^FS^FO0,10^FDB^FS^FO8,9^GD4,5,1,B,R^FS^XZ",
+		},
+		{
+			name:  "ellipse",
+			src:   src,
+			index: 2,
+			cmds:  []Command{NewFieldOrigin(8, 9), NewGraphicEllipse(4, 5, 1)},
+			want:  "^XA^FO0,0^FDA^FS^FO0,10^FDB^FS^FO8,9^GE4,5,1,B^FS^XZ",
+		},
+		{
+			// The last command writes no ^FS, so InsertField adds it.
+			name:  "a font with no data gets the separator",
+			src:   src,
+			index: 2,
+			cmds:  []Command{NewFieldOrigin(8, 9), NewScalableFont(Font0, 30, 30)},
+			want:  "^XA^FO0,0^FDA^FS^FO0,10^FDB^FS^FO8,9^A0N,30,30^FS^XZ",
 		},
 		{
 			name:  "start, caret changed",
@@ -1126,11 +1236,18 @@ func TestInsertField(t *testing.T) {
 			want:  "^XA^CC!!FO0,0!FDA!FS!FO1,1!FDZ!FS!XZ",
 		},
 		{
-			name:  "box gets separator, caret changed",
+			name:  "box, caret changed",
 			src:   bang,
 			index: 1,
 			cmds:  box,
 			want:  "^XA^CC!!FO0,0!FDA!FS!FO8,9!GB4,5,1,B,0!FS!XZ",
+		},
+		{
+			name:  "a font with no data gets the separator, caret changed",
+			src:   bang,
+			index: 1,
+			cmds:  []Command{NewFieldOrigin(8, 9), NewScalableFont(Font0, 30, 30)},
+			want:  "^XA^CC!!FO0,0!FDA!FS!FO8,9!A0N,30,30!FS!XZ",
 		},
 		{
 			name:  "control command gets the tilde in force",
@@ -1175,7 +1292,7 @@ func TestInsertField(t *testing.T) {
 			want:  "^XA^CD;^FO0;0^FDA^FS^FO1;1^FDZ^FS^XZ",
 		},
 		{
-			name:  "box gets separator, delimiter changed",
+			name:  "box, delimiter changed",
 			src:   semicolon,
 			index: 1,
 			cmds:  box,
@@ -1401,6 +1518,19 @@ func TestInsertFieldRefused(t *testing.T) {
 			name:    "two fields",
 			src:     src,
 			cmds:    []Command{NewFieldData("A"), NewFieldData("B")},
+			wantErr: "exactly one field",
+		},
+		{
+			// The box ends its field, so the data is a second field.
+			name:    "field data after a shape",
+			src:     src,
+			cmds:    []Command{NewFieldOrigin(1, 2), NewGraphicBox(4, 5, 1), NewFieldData("x")},
+			wantErr: "exactly one field",
+		},
+		{
+			name:    "two shapes",
+			src:     src,
+			cmds:    []Command{NewFieldOrigin(1, 2), NewGraphicBox(4, 5, 1), NewGraphicCircle(4, 1)},
 			wantErr: "exactly one field",
 		},
 		{

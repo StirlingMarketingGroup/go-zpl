@@ -2,13 +2,11 @@ package pdf417
 
 import (
 	"bytes"
-	"fmt"
 	"image"
 	"image/png"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	xdraw "golang.org/x/image/draw"
@@ -19,10 +17,7 @@ import (
 var fedexData = "[)>\x1E01\x1D0294105\x1D840\x1D20\x1D7949819308110201\x1DFDE\x1D740561073\x1D031\x1D\x1D1/1\x1D5.00LB\x1DN\x1D100 Market Street\x1DSan Francisco\x1DCA\x1DTest Recipient\x1E06\x1D10ZED008\x1D11ZRecipient Corp\x1D12Z4155559876\x1D15Z114064860\x1D20Z\x1C\x1D31Z1195282044690009410500794981930811\x1D32Z02GD\x1D34Z01\x1D39ZHKAA\x1D\x1E09\x1DFDX\x1Dz\x1D8\x1D\x17\x04';0?\x7F@\x1E\x04"
 
 func TestPDF417RoundTrip(t *testing.T) {
-	// Check if zbarimg is available
-	if _, err := exec.LookPath("zbarimg"); err != nil {
-		t.Skip("zbarimg not installed, skipping round-trip test (install with: brew install zbar)")
-	}
+	mustHaveZXingReader(t)
 
 	// Encode with our library - same params as FedEx label: ^BY2,2^B7N,10,5,14
 	// Security level: 5, Data columns: 14, Rows: auto (0)
@@ -77,15 +72,7 @@ func TestPDF417RoundTrip(t *testing.T) {
 	f.Close()
 	t.Logf("Saved test barcode to: %s", tmpFile)
 
-	// Decode with zbarimg
-	decoded, err := decodeWithZbar(tmpFile)
-	if err != nil {
-		// Exit code 4 means no barcode found - zbar on macOS doesn't support PDF417
-		if exitErr, ok := err.(*exec.ExitError); ok && exitErr.ExitCode() == 4 {
-			t.Skip("zbarimg doesn't support PDF417 on this system (use phone app to verify barcode)")
-		}
-		t.Fatalf("zbarimg decode failed: %v", err)
-	}
+	decoded := decodePDF417(t, tmpFile)
 
 	// Compare
 	if decoded != fedexData {
@@ -135,10 +122,7 @@ func TestPDF417SecurityLevelEC(t *testing.T) {
 }
 
 func TestPDF417SimpleData(t *testing.T) {
-	// Check if zbarimg is available
-	if _, err := exec.LookPath("zbarimg"); err != nil {
-		t.Skip("zbarimg not installed, skipping round-trip test")
-	}
+	mustHaveZXingReader(t)
 
 	// Test with simple ASCII data
 	testData := "Hello World 12345"
@@ -187,15 +171,7 @@ func TestPDF417SimpleData(t *testing.T) {
 	f.Close()
 	t.Logf("Saved test barcode to: %s", tmpFile)
 
-	// Decode with zbarimg
-	decoded, err := decodeWithZbar(tmpFile)
-	if err != nil {
-		// Exit code 4 means no barcode found - zbar on macOS doesn't support PDF417
-		if exitErr, ok := err.(*exec.ExitError); ok && exitErr.ExitCode() == 4 {
-			t.Skip("zbarimg doesn't support PDF417 on this system (use phone app to verify barcode)")
-		}
-		t.Fatalf("zbarimg decode failed: %v", err)
-	}
+	decoded := decodePDF417(t, tmpFile)
 
 	if decoded != testData {
 		t.Errorf("Round-trip mismatch:\n  Original: %q\n  Decoded:  %q", testData, decoded)
@@ -204,24 +180,38 @@ func TestPDF417SimpleData(t *testing.T) {
 	}
 }
 
-// decodeWithZbar uses zbarimg to decode a PDF417 barcode from an image file
-func decodeWithZbar(imagePath string) (string, error) {
-	// zbarimg outputs: "PDF417:data\n"
-	// Use --raw to get just the data without symbology prefix
-	cmd := exec.Command("zbarimg", "--raw", "--quiet", imagePath)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+// mustHaveZXingReader skips the test when ZXingReader, the command of
+// zxing-cpp, is not installed. In CI it fails the test instead: a round trip
+// that skips there runs nowhere, and a change that breaks the symbol would
+// pass.
+func mustHaveZXingReader(t *testing.T) {
+	t.Helper()
 
-	if err := cmd.Run(); err != nil {
-		// Include stderr in error for debugging
-		if stderr.Len() > 0 {
-			return "", fmt.Errorf("%w: %s", err, stderr.String())
+	if _, err := exec.LookPath("ZXingReader"); err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatal("ZXingReader not found: CI must run the PDF417 round-trip test (install with: apt install zxing-cpp-tools, or brew install zxing-cpp)")
 		}
-		return "", err
+		t.Skip("ZXingReader not found, skipping PDF417 round-trip test (install with: apt install zxing-cpp-tools, or brew install zxing-cpp)")
+	}
+}
+
+// decodePDF417 reads the PDF417 symbol in an image file with ZXingReader and
+// returns the data the symbol holds.
+func decodePDF417(t *testing.T, imagePath string) string {
+	t.Helper()
+
+	// With -bytes the reader writes the symbol's data and nothing else.
+	var stderr bytes.Buffer
+	cmd := exec.Command("ZXingReader", "-format", "PDF417", "-bytes", imagePath)
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("ZXingReader failed: %v\n%s", err, stderr.String())
+	}
+	// A reader that finds no PDF417 symbol writes nothing and exits 0.
+	if len(out) == 0 {
+		t.Fatalf("ZXingReader found no PDF417 symbol in %s", imagePath)
 	}
 
-	// Trim trailing newline
-	result := strings.TrimSuffix(stdout.String(), "\n")
-	return result, nil
+	return string(out)
 }

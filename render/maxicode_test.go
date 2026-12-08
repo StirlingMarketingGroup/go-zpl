@@ -14,7 +14,11 @@ import (
 )
 
 // maxicodeDecoderPath builds the Rust maxicode-decode binary and returns its
-// path. Skips the test if cargo is not available.
+// path.
+//
+// It skips the test when cargo is not installed. In CI it fails the test
+// instead: a round trip that skips there runs nowhere, and a change that
+// breaks the symbol would pass.
 //
 // It runs cargo every time, because a binary left by an earlier run may be
 // older than the tool's source or lock file. Cargo rebuilds only what
@@ -25,6 +29,9 @@ func maxicodeDecoderPath(t *testing.T) string {
 	t.Helper()
 
 	if _, err := exec.LookPath("cargo"); err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatal("cargo not found: CI must run the MaxiCode round-trip test (install Rust: https://rustup.rs)")
+		}
 		t.Skip("cargo not found, skipping MaxiCode round-trip test")
 	}
 

@@ -73,6 +73,14 @@ jobs:
           # No release job restores a cache: any job on master can write one.
           cache: false
 
+      # The PDF417 round-trip tests read the symbol back with ZXingReader. This
+      # run has CI set, so they fail without it. ci.yml's test job installs it
+      # too.
+      - name: Install ZXingReader
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends zxing-cpp-tools
+
       - name: Run tests
         run: go test -race $(go list ./... | grep -v /examples/)
 

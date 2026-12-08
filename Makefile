@@ -60,6 +60,10 @@ FUZZTIME ?= 30s
 # tests, which "make test" runs. The first fuzz test that fails stops the
 # run, and go test saves the input it found in the package's
 # testdata/fuzz/<test>/.
+# -fuzzminimizetime 1s is how long go test may try to shrink one input. It
+# shrinks every input that reaches new code, and a run that starts from the
+# seeds finds many. With go's 60 seconds a try, a short run shrinks inputs
+# until its time is up and fuzzes little.
 # Each list goes through a variable, so that set -e stops the run when the
 # go command that makes it fails: in a for list, that failure is lost.
 fuzz:
@@ -70,7 +74,7 @@ fuzz:
 		names=$$(go test -list '^Fuzz' "$$pkg"); \
 		for name in $$(echo "$$names" | grep '^Fuzz'); do \
 			echo "Fuzzing $$name in $$pkg for $(FUZZTIME)"; \
-			go test -run '^$$' -fuzz "^$${name}$$" -fuzztime $(FUZZTIME) "$$pkg"; \
+			go test -run '^$$' -fuzz "^$${name}$$" -fuzztime $(FUZZTIME) -fuzzminimizetime 1s "$$pkg"; \
 			fuzzed=yes; \
 		done; \
 	done; \

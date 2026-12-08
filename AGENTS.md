@@ -130,7 +130,7 @@ Where appropriate, types should implement:
 - Integration tests that validate output against ZPL spec
 - **Fuzz tests for parser robustness.** `make fuzz` fuzzes each fuzz test of each package for 30 seconds, and CI's Fuzz Test job runs it. `make fuzz FUZZTIME=5m` fuzzes for longer.
   - It finds the fuzz tests itself, so a new one needs no entry anywhere.
-  - When fuzzing finds an input that fails, `go test` saves it in the package's `testdata/fuzz/<test>/`, and a plain `go test` runs that input from then on. CI keeps the file in the run's artifact `fuzz-failing-inputs`: unpack it at the top of the repo. Commit the file with the fix.
+  - When fuzzing finds an input that fails, `go test` saves it in the package's `testdata/fuzz/<test>/`, and a plain `go test` runs that input from then on. CI keeps the file in the run's artifact `fuzz-failing-inputs`: unpack it at the top of the repo. Commit the file with the fix. `make fuzz` gives `go test` one second to shrink an input, so a saved input can be longer than it needs to be.
   - A seed that fails saves no new file, because the checkout already holds it: an `f.Add` input, or a file in `testdata/fuzz/`. A plain `go test` fails on it too.
   - Fuzzing is random, so the job can fail on a pull request that did not cause the bug. The bug is real: fix it there, or file it with the input.
 - Benchmark tests for performance-critical paths

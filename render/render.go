@@ -56,8 +56,10 @@
 //   - A compressed binary graphic (^GFC) is not drawn: Zebra has not
 //     published its compression (issue 86). Neither is a graphic recalled
 //     with ^XG or ^IM (issue 48).
-//   - A Z64 graphic in a built label is read as hex and drawn wrongly. In a
-//     parsed label it is drawn right (issue 70).
+//   - A :B64: or :Z64: graphic is drawn whatever its CRC, and a ^GF that
+//     leaves a count or its bytes per row out is drawn. Zebra's guide says a
+//     printer drops a graphic whose CRC does not match, and ignores a ^GF
+//     that leaves one of the three out (issue 103).
 //   - Only font 0 is drawn with shapes traced from Zebra prints. Fonts A to
 //     E are drawn with stand-in typefaces, and every other font with font
 //     0's typeface (issue 49).
@@ -79,6 +81,9 @@
 //     (issue 69).
 //   - A ^FT that leaves a coordinate out is drawn with that coordinate at 0,
 //     not after the field before it (issue 88).
+//   - ^FT places only text. A barcode, a box and a graphic under ^FT are
+//     drawn from that point down, as under ^FO: a Zebra prints them above
+//     it (issue 104).
 //   - ^MU is not read: a label written in inches or millimetres is drawn as
 //     if its numbers were dots (issue 91).
 //   - Text is read as code page 850 under ^CI0 to ^CI13, as Windows-1252
@@ -972,82 +977,20 @@ func (c *canvas) drawEllipse(ellipse *zpl.GraphicEllipse) {
 // compressed binary graphic (^GFC) draws nothing: Zebra has not published
 // its compression (issue 86).
 func (c *canvas) drawGraphicField(gf *zpl.GraphicField) {
-	x := c.curX
-	y := c.curY
-	bytesPerRow := gf.BytesPerRow
-	col := color.RGBA{0, 0, 0, 255}
-
-	// Each byte represents 8 pixels
-	pixelsPerByte := 8
-	rowWidthPixels := bytesPerRow * pixelsPerByte
-
-	row := 0
-	pixelInRow := 0
-
-	switch gf.Format {
-	case zpl.GraphicFieldBinary:
-		// Binary format: each byte directly represents 8 pixels
-		for _, b := range gf.BinaryData {
-			// Each bit is a pixel (MSB first)
-			for bit := 7; bit >= 0; bit-- {
-				if b&(1<<bit) != 0 {
-					px := x + pixelInRow
-					py := y + row
-					if px >= 0 && px < c.img.Bounds().Max.X && py >= 0 && py < c.img.Bounds().Max.Y {
-						c.img.Set(px, py, col)
-					}
-				}
-				pixelInRow++
-
-				if pixelInRow >= rowWidthPixels {
-					pixelInRow = 0
-					row++
-				}
-			}
+	// Bitmap's rows are one byte when BytesPerRow is 0 or less.
+	rowBytes := max(gf.BytesPerRow, 1)
+	// The bytes of a row from this column on are past the label's right edge.
+	// The sum is in int64 so that it cannot overflow a 32-bit int.
+	offLabel := (int64(c.img.Bounds().Max.X) - int64(c.curX) + 7) / 8
+	for i, b := range gf.Bitmap() {
+		column := i % rowBytes
+		if int64(column) >= offLabel {
+			continue
 		}
-
-	case zpl.GraphicFieldASCII:
-		// ASCII format: each hex char represents 4 pixels (1 nibble)
-		data := gf.Data
-
-		// Remove any whitespace/newlines from data
-		var cleanData strings.Builder
-		for _, r := range data {
-			if (r >= '0' && r <= '9') || (r >= 'A' && r <= 'F') || (r >= 'a' && r <= 'f') {
-				cleanData.WriteRune(r)
-			}
-		}
-
-		hexData := cleanData.String()
-		for i := 0; i < len(hexData); i++ {
-			hexChar := hexData[i]
-			var nibble int
-			switch {
-			case hexChar >= '0' && hexChar <= '9':
-				nibble = int(hexChar - '0')
-			case hexChar >= 'A' && hexChar <= 'F':
-				nibble = int(hexChar-'A') + 10
-			case hexChar >= 'a' && hexChar <= 'f':
-				nibble = int(hexChar-'a') + 10
-			default:
-				continue
-			}
-
-			// Each nibble is 4 bits = 4 pixels
-			for bit := 3; bit >= 0; bit-- {
-				if nibble&(1<<bit) != 0 {
-					px := x + pixelInRow
-					py := y + row
-					if px >= 0 && px < c.img.Bounds().Max.X && py >= 0 && py < c.img.Bounds().Max.Y {
-						c.img.Set(px, py, col)
-					}
-				}
-				pixelInRow++
-
-				if pixelInRow >= rowWidthPixels {
-					pixelInRow = 0
-					row++
-				}
+		x, y := c.curX+8*column, c.curY+i/rowBytes
+		for bit := range 8 {
+			if b&(0x80>>bit) != 0 {
+				c.setPixel(x+bit, y, false)
 			}
 		}
 	}

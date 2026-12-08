@@ -1,10 +1,6 @@
 package zpl
 
 import (
-	"bytes"
-	"compress/zlib"
-	"encoding/base64"
-	"io"
 	"strconv"
 	"strings"
 )
@@ -1185,25 +1181,22 @@ func (p *parser) parseGraphicField(cmd sourceCommand) {
 		}
 
 	case GraphicFieldASCII:
-		// ASCII format: ALL characters up to the next command (compression
-		// count letters, ',', '!', ':', and Z64/B64 envelopes).
-		if data == "" {
+		// ASCII format: all of the text up to the next command is data. A
+		// graphic holds it as plain hex digits.
+		hex, ok := graphicFieldHex(data, header.bytesPerRow)
+		if !ok {
+			// :B64: or :Z64: text that does not decode is kept as it was
+			// sent, with its header's counts, as a ^GFC is. It draws
+			// nothing.
+			p.label.Add(&GraphicField{
+				Format:      GraphicFieldASCII,
+				DataBytes:   header.dataBytes,
+				TotalBytes:  header.totalBytes,
+				BytesPerRow: header.bytesPerRow,
+				Data:        data,
+			})
 			return
 		}
-
-		// Handle :Z64: / :B64: envelopes (base64 [+ zlib] → expand to hex)
-		if hex, ok := decompressZ64OrB64(data); ok {
-			gf := NewGraphicFieldASCII(header.bytesPerRow, hex)
-			if header.totalBytes > 0 {
-				gf.TotalBytes = header.totalBytes
-				gf.DataBytes = header.dataBytes
-			}
-			p.label.Add(gf)
-			return
-		}
-
-		// Decompress Zebra alternative ASCII compression to plain hex
-		hex := decompressGraphicFieldASCII(data, header.bytesPerRow)
 		if hex == "" {
 			return
 		}
@@ -1217,172 +1210,6 @@ func (p *parser) parseGraphicField(cmd sourceCommand) {
 }
 
 const hexDigits = "0123456789ABCDEF"
-
-// maxGraphicFieldBytes is the most graphic data the parser decompresses one
-// ^GF field to. A few bytes of compressed data can claim any size, so the
-// data is cut here. No label comes near it: a graphic that covers a 4 by 6
-// inch label at 600 dpi is about 1 MB.
-const maxGraphicFieldBytes = 16 << 20
-
-// decompressZ64OrB64 expands a :Z64: or :B64: graphic-field envelope to plain hex.
-// Format: :Z64:<base64>:<crc> (zlib-inflated) or :B64:<base64>:<crc> (raw).
-// CRC is ignored. Returns ok=false if the data is not such an envelope.
-func decompressZ64OrB64(data string) (hex string, ok bool) {
-	trimmed := strings.TrimSpace(data)
-	var compressed bool
-	var rest string
-	switch {
-	case strings.HasPrefix(trimmed, ":Z64:"):
-		compressed = true
-		rest = trimmed[5:]
-	case strings.HasPrefix(trimmed, ":B64:"):
-		compressed = false
-		rest = trimmed[5:]
-	default:
-		return "", false
-	}
-
-	// rest is <base64>:<crc> — CRC may be absent
-	b64Part := rest
-	if idx := strings.LastIndex(rest, ":"); idx >= 0 {
-		b64Part = rest[:idx]
-	}
-
-	decoded, err := base64.StdEncoding.DecodeString(b64Part)
-	if err != nil {
-		// Try raw encoding without padding issues
-		decoded, err = base64.RawStdEncoding.DecodeString(b64Part)
-		if err != nil {
-			return "", false
-		}
-	}
-
-	var binary []byte
-	if compressed {
-		zr, err := zlib.NewReader(bytes.NewReader(decoded))
-		if err != nil {
-			return "", false
-		}
-		binary, err = io.ReadAll(io.LimitReader(zr, maxGraphicFieldBytes))
-		_ = zr.Close()
-		if err != nil {
-			return "", false
-		}
-	} else {
-		binary = decoded
-	}
-
-	var sb strings.Builder
-	sb.Grow(len(binary) * 2)
-	for _, b := range binary {
-		sb.WriteByte(hexDigits[b>>4])
-		sb.WriteByte(hexDigits[b&0x0F])
-	}
-	return sb.String(), true
-}
-
-// decompressGraphicFieldASCII expands Zebra's alternative data-compression scheme
-// used in ^GFA fields into plain hex nibbles. Plain hex input (no compression chars)
-// is returned byte-identical (aside from ignored whitespace).
-//
-// Rules (row length = bytesPerRow*2 nibbles):
-//   - whitespace: ignore
-//   - hex digit 0-9A-Fa-f: emit it count times (count defaults to 1); reset count
-//   - uppercase G..Z: count += (ch - 'F')      // G=1 … Z=20; consecutive accumulate
-//   - lowercase g..z: count += 20 * (ch - 'f') // g=20 … z=400
-//   - ',' : fill remainder of current row with '0'
-//   - '!' : fill remainder of current row with 'F'
-//   - ':' : emit a copy of the previous complete row (or a row of '0' if none yet)
-func decompressGraphicFieldASCII(data string, bytesPerRow int) string {
-	if bytesPerRow <= 0 {
-		bytesPerRow = 1
-	}
-	rowLen := min(bytesPerRow, maxGraphicFieldBytes) * 2
-	maxLen := maxGraphicFieldBytes * 2
-
-	var out strings.Builder
-	out.Grow(min(len(data)*2, maxLen))
-
-	// write adds hex digits to the output, up to the limit. Each loop below
-	// stops when the output is full.
-	write := func(digits []byte) {
-		out.Write(digits[:min(len(digits), maxLen-out.Len())])
-	}
-
-	var row []byte
-	var prevRow []byte
-	count := 0
-
-	emitNibble := func(ch byte, n int) {
-		for i := 0; i < n && out.Len() < maxLen; i++ {
-			row = append(row, ch)
-			if len(row) == rowLen {
-				write(row)
-				prevRow = append(prevRow[:0], row...)
-				row = row[:0]
-			}
-		}
-	}
-
-	fillRest := func(fill byte) {
-		need := rowLen - len(row)
-		if need <= 0 {
-			need = rowLen
-			row = row[:0]
-		}
-		for i := 0; i < need; i++ {
-			row = append(row, fill)
-		}
-		write(row)
-		prevRow = append(prevRow[:0], row...)
-		row = row[:0]
-		count = 0
-	}
-
-	for i := 0; i < len(data) && out.Len() < maxLen; i++ {
-		ch := data[i]
-		switch {
-		case ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n':
-			// ignore whitespace
-		case (ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'F') || (ch >= 'a' && ch <= 'f'):
-			n := count
-			if n == 0 {
-				n = 1
-			}
-			// Hex digits keep their case.
-			emitNibble(ch, n)
-			count = 0
-		case ch >= 'G' && ch <= 'Z':
-			count += int(ch - 'F')
-		case ch >= 'g' && ch <= 'z':
-			count += 20 * int(ch-'f')
-		case ch == ',':
-			fillRest('0')
-		case ch == '!':
-			fillRest('F')
-		case ch == ':':
-			if prevRow == nil {
-				prevRow = bytes.Repeat([]byte{'0'}, rowLen)
-			}
-			n := count
-			if n == 0 {
-				n = 1
-			}
-			for j := 0; j < n && out.Len() < maxLen; j++ {
-				write(prevRow)
-			}
-			row = row[:0]
-			count = 0
-		default:
-			// Unknown character — ignore
-		}
-	}
-
-	// Append any incomplete trailing row
-	write(row)
-
-	return out.String()
-}
 
 func (p *parser) parsePrintOrientation(cmd sourceCommand) {
 	params := splitParams(cmd)

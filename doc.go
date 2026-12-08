@@ -107,6 +107,9 @@
 //	gf := zpl.NewImageConverter().WithThreshold(128).Convert(img)
 //	label.Add(gf)
 //
+// [GraphicField.Bitmap] returns the dots a graphic holds, whatever form its
+// data is in.
+//
 // # Low-Level Commands
 //
 // [Label.Add] and [Label.AddAll] append commands built by constructors such

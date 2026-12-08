@@ -2,12 +2,15 @@ package render
 
 import (
 	"bytes"
+	"encoding/base64"
 	"fmt"
 	"image"
+	"image/color"
 	"image/draw"
 	"image/jpeg"
 	"image/png"
 	"math"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -1080,5 +1083,242 @@ func TestCompressedGraphicIsLeftOut(t *testing.T) {
 	got := renderLabel(t, "^XA^FO10,10^GFC,4,4,1,\xff\xff\xff\xff^FS"+box+"^XZ")
 	if !imagesEqual(got, want) {
 		t.Error("a label with a ^GFC graphic draws differently from the same label without it")
+	}
+}
+
+// A graphic that has no dots still ends its field, in a built label and in
+// the same label parsed back. So the ^FR before it does not reach the second
+// box here, which would turn the first one white.
+func TestGraphicWithNoDotsEndsItsField(t *testing.T) {
+	want := renderLabel(t, "^XA^FO50,50^GB100,100,4^FS^XZ")
+	if countBlackPixels(want) == 0 {
+		t.Fatal("the box alone draws nothing")
+	}
+	tests := []struct {
+		name    string
+		graphic *zpl.GraphicField
+	}{
+		{name: "z64 that does not decode", graphic: &zpl.GraphicField{Format: zpl.GraphicFieldASCII, DataBytes: 4, TotalBytes: 4, BytesPerRow: 1, Data: ":Z64:!!!!:0000"}},
+		{name: "base64 of nothing", graphic: &zpl.GraphicField{Format: zpl.GraphicFieldASCII, BytesPerRow: 1, Data: ":B64::0000"}},
+		{name: "hex that expands to nothing", graphic: &zpl.GraphicField{Format: zpl.GraphicFieldASCII, BytesPerRow: 1, Data: "G"}},
+		{name: "binary with no data", graphic: &zpl.GraphicField{Format: zpl.GraphicFieldBinary, BytesPerRow: 1}},
+		{name: "compressed binary", graphic: &zpl.GraphicField{Format: zpl.GraphicFieldCompressed, TotalBytes: 4, BytesPerRow: 1, BinaryData: []byte{0xFF}}},
+	}
+	renderer := New(zpl.DPI203).WithSize(812, 1218)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			label := zpl.NewLabel().
+				Add(zpl.NewFieldOrigin(50, 50)).
+				Add(zpl.NewGraphicBox(100, 100, 4)).
+				Add(zpl.NewFieldOrigin(10, 10)).
+				Add(zpl.NewFieldReverse()).
+				Add(tt.graphic).
+				Add(zpl.NewFieldOrigin(50, 50)).
+				Add(zpl.NewGraphicBox(100, 100, 4))
+			built, err := renderer.Render(label)
+			if err != nil {
+				t.Fatalf("render: %v", err)
+			}
+			if !imagesEqual(built, want) {
+				t.Error("the built label draws differently from the box alone")
+			}
+			parsed, err := zpl.Parse(label.ZPL())
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			again, err := renderer.Render(parsed)
+			if err != nil {
+				t.Fatalf("render parsed: %v", err)
+			}
+			if !imagesEqual(again, want) {
+				t.Error("the parsed label draws differently from the box alone")
+			}
+		})
+	}
+}
+
+// picture returns the image that rows draw: # is a black dot and . is a
+// white one.
+func picture(rows ...string) *image.Gray {
+	img := image.NewGray(image.Rect(0, 0, len(rows[0]), len(rows)))
+	for y, row := range rows {
+		for x := range row {
+			if row[x] == '.' {
+				img.SetGray(x, y, color.Gray{Y: 255})
+			}
+		}
+	}
+	return img
+}
+
+// labelWith returns a white label of the size of bounds that holds the
+// picture of rows, with its top left at at, and nothing else.
+func labelWith(bounds image.Rectangle, at image.Point, rows ...string) image.Image {
+	label := image.NewRGBA(bounds)
+	draw.Draw(label, bounds, image.White, image.Point{}, draw.Src)
+	dots := picture(rows...)
+	draw.Draw(label, dots.Bounds().Add(at), dots, image.Point{}, draw.Src)
+	return label
+}
+
+// A graphic draws the same dots in a label built in Go as in the same label
+// written out and parsed back, whatever form its data is in.
+func TestBuiltGraphicDrawsAsParsed(t *testing.T) {
+	// A fixed random picture: no row and no column of it repeats. It is 61
+	// dots wide, which is not a whole number of bytes.
+	random := rand.NewPCG(1, 2)
+	pattern := make([]string, 40)
+	for y := range pattern {
+		bits := random.Uint64()
+		row := make([]byte, 61)
+		for x := range row {
+			row[x] = ".#"[bits>>x&1]
+		}
+		pattern[y] = string(row)
+	}
+	source := picture(pattern...)
+	converter := zpl.NewImageConverter()
+	binary := converter.ConvertBinary(source)
+
+	// Binary data that holds a command, and the dots of its bytes.
+	command := []byte("\x81^FO0,0^GB50,50,50")
+	commandDots := make([]string, len(command))
+	for i, b := range command {
+		commandDots[i] = strings.NewReplacer("0", ".", "1", "#").Replace(fmt.Sprintf("%08b", b))
+	}
+
+	tests := []struct {
+		name    string
+		graphic *zpl.GraphicField
+		want    []string
+	}{
+		{name: "Convert", graphic: converter.Convert(source), want: pattern},
+		{name: "ConvertBinary", graphic: binary, want: pattern},
+		{name: "ConvertZ64", graphic: converter.ConvertZ64(source), want: pattern},
+		{
+			name: "base64",
+			graphic: &zpl.GraphicField{
+				Format:      zpl.GraphicFieldASCII,
+				DataBytes:   len(binary.BinaryData),
+				TotalBytes:  len(binary.BinaryData),
+				BytesPerRow: binary.BytesPerRow,
+				Data:        ":B64:" + base64.StdEncoding.EncodeToString(binary.BinaryData) + ":0000",
+			},
+			want: pattern,
+		},
+		{
+			name: "compressed hex",
+			graphic: &zpl.GraphicField{
+				Format: zpl.GraphicFieldASCII, DataBytes: 8, TotalBytes: 8, BytesPerRow: 2, Data: "FFFF:H0,!",
+			},
+			want: []string{
+				"################",
+				"################",
+				"................",
+				"################",
+			},
+		},
+		{
+			name: "no bytes per row",
+			graphic: &zpl.GraphicField{
+				Format: zpl.GraphicFieldASCII, DataBytes: 2, TotalBytes: 2, BytesPerRow: 0, Data: "FF81",
+			},
+			want: []string{"########", "#......#"},
+		},
+		{
+			name: "counts below zero",
+			graphic: &zpl.GraphicField{
+				Format: zpl.GraphicFieldASCII, DataBytes: -1, TotalBytes: -1, BytesPerRow: -1, Data: "FF81",
+			},
+			want: []string{"########", "#......#"},
+		},
+		{
+			name: "data past the count",
+			graphic: &zpl.GraphicField{
+				Format: zpl.GraphicFieldASCII, DataBytes: 2, TotalBytes: 2, BytesPerRow: 1, Data: "FF81FFFF",
+			},
+			want: []string{"########", "#......#"},
+		},
+		{
+			name:    "a last hex digit alone",
+			graphic: &zpl.GraphicField{Format: zpl.GraphicFieldASCII, BytesPerRow: 1, Data: "FF8"},
+			want:    []string{"########"},
+		},
+		{
+			name: "binary with a first count that is not its length",
+			graphic: &zpl.GraphicField{
+				Format: zpl.GraphicFieldBinary, DataBytes: 1, TotalBytes: 2, BytesPerRow: 1, BinaryData: []byte{0x81, 0xFF},
+			},
+			want: []string{"#......#", "########"},
+		},
+		{
+			name: "binary data past the count",
+			graphic: &zpl.GraphicField{
+				Format: zpl.GraphicFieldBinary, TotalBytes: 1, BytesPerRow: 1, BinaryData: []byte{0x81, 0xFF},
+			},
+			want: []string{"#......#"},
+		},
+		{
+			name:    "binary with no bytes per row",
+			graphic: &zpl.GraphicField{Format: zpl.GraphicFieldBinary, BinaryData: []byte{0xFF, 0x81}},
+			want:    []string{"########", "#......#"},
+		},
+		{
+			name: "binary data that holds a command",
+			graphic: &zpl.GraphicField{
+				Format: zpl.GraphicFieldBinary, DataBytes: 1, TotalBytes: len(command), BytesPerRow: 1, BinaryData: command,
+			},
+			want: commandDots,
+		},
+		{
+			name:    "binary data that starts with a line feed",
+			graphic: zpl.NewGraphicFieldBinary(1, []byte{'\n', 0x81}),
+			want:    []string{"....#.#.", "#......#"},
+		},
+	}
+	renderer := New(zpl.DPI203).WithSize(160, 120)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			label := zpl.NewLabel().Add(zpl.NewFieldOrigin(40, 30)).Add(tt.graphic)
+			built, err := renderer.Render(label)
+			if err != nil {
+				t.Fatalf("render: %v", err)
+			}
+			parsed, err := zpl.Parse(label.ZPL())
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			again, err := renderer.Render(parsed)
+			if err != nil {
+				t.Fatalf("render parsed: %v", err)
+			}
+			if !imagesEqual(built, again) {
+				t.Error("the built label and the parsed label draw different dots")
+			}
+			if !imagesEqual(built, labelWith(built.Bounds(), image.Pt(40, 30), tt.want...)) {
+				t.Error("the built label does not draw the dots of the picture at its origin, and no other")
+			}
+		})
+	}
+}
+
+// ^FR reverses a graphic as it reverses a shape: a set dot turns the dot
+// under it, and a dot that is not set leaves it. The graphic here covers the
+// left half of a black box.
+func TestFieldReverseReversesGraphic(t *testing.T) {
+	got := renderLabel(t, "^XA^FO40,100^GB8,4,4^FS^FO40,100^FR^GFA,4,4,1,F0F0F0F0^FS^XZ")
+	want := labelWith(got.Bounds(), image.Pt(40, 100), "....####", "....####", "....####", "....####")
+	if !imagesEqual(got, want) {
+		t.Error("the graphic's set dots did not turn the box white, or its other dots changed the box")
+	}
+}
+
+// A graphic that reaches past the edge of the label is cut there. This one
+// is 16 dots wide and 4 high, and 4 by 2 of its dots are on the label.
+func TestGraphicIsCutAtTheLabelEdge(t *testing.T) {
+	got := renderLabel(t, "^XA^FO808,1216^GFA,8,8,2,FFFFFFFFFFFFFFFF^FS^XZ")
+	want := labelWith(got.Bounds(), image.Pt(808, 1216), "####", "####")
+	if !imagesEqual(got, want) {
+		t.Error("the graphic is not cut at the right and bottom edges of the label")
 	}
 }

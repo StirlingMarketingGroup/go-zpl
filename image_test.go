@@ -300,12 +300,8 @@ func TestGraphicField_ZPL(t *testing.T) {
 	gf := NewImageConverter().Convert(img)
 	zpl := gf.ZPL()
 
-	// Should produce ^GFA,2,2,1,FFFF
-	if !strings.HasPrefix(zpl, "^GFA,") {
-		t.Errorf("expected ^GFA prefix, got %s", zpl)
-	}
-	if !strings.HasSuffix(zpl, "FFFF") {
-		t.Errorf("expected FFFF suffix, got %s", zpl)
+	if zpl != "^GFA,2,2,1,FFFF^FS" {
+		t.Errorf("ZPL() = %s, want ^GFA,2,2,1,FFFF^FS", zpl)
 	}
 }
 
@@ -346,6 +342,14 @@ func TestImageConverter_ConvertZ64(t *testing.T) {
 	_, err := base64.StdEncoding.DecodeString(b64Data)
 	if err != nil {
 		t.Errorf("invalid base64 in Z64 data: %v", err)
+	}
+
+	// 100 dots is 13 bytes per row, and the image is 100 rows.
+	if gf.DataBytes != 1300 || gf.TotalBytes != 1300 {
+		t.Errorf("DataBytes = %d, TotalBytes = %d, want both 1300", gf.DataBytes, gf.TotalBytes)
+	}
+	if crc != crc16CCITT([]byte(b64Data)) {
+		t.Errorf("CRC = %s, want %s", crc, crc16CCITT([]byte(b64Data)))
 	}
 }
 
@@ -390,17 +394,43 @@ func TestImageToGraphicFieldZ64(t *testing.T) {
 }
 
 func TestCRC16CCITT(t *testing.T) {
-	// Test with known values
-	// Empty string should give specific CRC
+	// CRC-16/XMODEM. The check value of the empty string is 0000.
 	result := crc16CCITT([]byte(""))
-	if result != "FFFF" {
-		t.Errorf("CRC of empty string: expected FFFF, got %s", result)
+	if result != "0000" {
+		t.Errorf("CRC of empty string: expected 0000, got %s", result)
 	}
 
-	// Test with "123456789" - standard test vector
-	// CRC-CCITT of "123456789" should be 0x29B1
+	// The check value of "123456789" is 31C3.
 	result = crc16CCITT([]byte("123456789"))
-	if result != "29B1" {
-		t.Errorf("CRC of 123456789: expected 29B1, got %s", result)
+	if result != "31C3" {
+		t.Errorf("CRC of 123456789: expected 31C3, got %s", result)
+	}
+}
+
+func TestImageConverterBitmapsMatch(t *testing.T) {
+	const width, height = 61, 40
+	img := image.NewRGBA(image.Rect(0, 0, width, height))
+	for y := 0; y < height; y++ {
+		for x := 0; x < width; x++ {
+			if (3*x+5*y)%7 < 3 {
+				img.Set(x, y, color.Black)
+			} else {
+				img.Set(x, y, color.White)
+			}
+		}
+	}
+
+	conv := NewImageConverter()
+	ascii := conv.Convert(img).Bitmap()
+	z64 := conv.ConvertZ64(img).Bitmap()
+	binary := conv.ConvertBinary(img)
+	if !bytes.Equal(ascii, z64) {
+		t.Errorf("Z64 bitmap differs from hex (%d and %d bytes)", len(z64), len(ascii))
+	}
+	if !bytes.Equal(ascii, binary.BinaryData) {
+		t.Errorf("binary data differs from hex (%d and %d bytes)", len(binary.BinaryData), len(ascii))
+	}
+	if !bytes.Equal(ascii, binary.Bitmap()) {
+		t.Errorf("binary bitmap differs from hex (%d and %d bytes)", len(binary.Bitmap()), len(ascii))
 	}
 }

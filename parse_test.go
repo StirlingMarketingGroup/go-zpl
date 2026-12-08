@@ -391,6 +391,16 @@ func TestBarcodeTakesFieldData(t *testing.T) {
 }
 
 func TestParseGraphicField(t *testing.T) {
+	var compressed bytes.Buffer
+	zw := zlib.NewWriter(&compressed)
+	if _, err := zw.Write([]byte{0xff, 0x00}); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	z64 := ":Z64:" + base64.StdEncoding.EncodeToString(compressed.Bytes()) + ":ABCD"
+
 	tests := []struct {
 		name string
 		src  string
@@ -420,6 +430,27 @@ func TestParseGraphicField(t *testing.T) {
 		{name: "compressed binary with a count of zero", src: "^XA^GFC,0,8,1,^FS^FO0,0^FDx^FS^XZ"},
 		{name: "no data", src: "^XA^GFA,2,2,1,^FS^FO0,0^FDx^FS^XZ"},
 		{name: "data that expands to nothing", src: "^XA^GFA,2,2,1,G^FS^FO0,0^FDx^FS^XZ"},
+		{
+			name: "z64 data keeps the header's counts",
+			src:  "^XA^GFA,9,4,1," + z64 + "^FS^XZ",
+			want: &GraphicField{Format: GraphicFieldASCII, DataBytes: 9, TotalBytes: 4, BytesPerRow: 1, Data: "FF00"},
+		},
+		{
+			name: "base64 that does not decode is kept as it was sent",
+			src:  "^XA^GFA,4,4,1,:B64:!!!!:0000^FS^FO0,0^FDx^FS^XZ",
+			want: &GraphicField{Format: GraphicFieldASCII, DataBytes: 4, TotalBytes: 4, BytesPerRow: 1, Data: ":B64:!!!!:0000"},
+		},
+		{
+			name: "z64 that is not zlib is kept as it was sent",
+			src:  "^XA^GFA,4,4,1,\n:Z64:AAAA:54AD\n^FS^FO0,0^FDx^FS^XZ",
+			want: &GraphicField{Format: GraphicFieldASCII, DataBytes: 4, TotalBytes: 4, BytesPerRow: 1, Data: "\n:Z64:AAAA:54AD\n"},
+		},
+		{
+			name: "text that does not decode keeps a header with no counts",
+			src:  "^XA^GFA,,,1,:B64:!!!!:0000^FS^XZ",
+			want: &GraphicField{Format: GraphicFieldASCII, BytesPerRow: 1, Data: ":B64:!!!!:0000"},
+		},
+		{name: "base64 of nothing", src: "^XA^GFA,2,2,1,:B64::0000^FS^FO0,0^FDx^FS^XZ"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -511,8 +542,10 @@ func TestGraphicFieldDataIsBounded(t *testing.T) {
 		{name: "bytes per row", src: "^XA^GF,,,080000000000,000;0000}0000!"},
 		{name: "bytes per row past int", src: "^XA^GFA,,,9000000000000000000,00!^FS^XZ"},
 		{name: "repeated rows", src: "^XA^GFA,,,1000," + strings.Repeat("z", 200) + ":^FS^XZ"},
-		{name: "repeated digit", src: "^XA^GFA,,,1000," + strings.Repeat("z", 200000) + "F^FS^XZ"},
+		// The count is 2,147,484,000, past the largest 32-bit int.
+		{name: "repeated digit", src: "^XA^GFA,,,1000," + strings.Repeat("z", 5_368_710) + "F^FS^XZ"},
 		{name: "zlib", src: "^XA^GFA,,,1000,:Z64:" + base64.StdEncoding.EncodeToString(zeros.Bytes()) + ":0000^FS^XZ"},
+		{name: "base64", src: "^XA^GFA,,,1000,:B64:" + base64.StdEncoding.EncodeToString(make([]byte, maxGraphicFieldBytes+1)) + ":0000^FS^XZ"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1093,6 +1126,9 @@ func roundTripInputs() []string {
 		"^XA^CD;^FO10;20^GB30;40;5^FS^XZ",
 		"^XA^CD;^FO0;0^FDA^FS^XZ\n^XA^FO0;0^FDB^FS^XZ",
 		"~CD;^XA^FO0;0^GFB;4;4;1;A^~B^FS^BXN;3;200;;;;~^FD1^FS^XZ",
+		"^XA^GFA,2,2,1,:B64:/wA=:0000^FS^XZ",
+		"^XA^GFA,4,4,1,:Z64:AAAA:54AD^FS^XZ",
+		"^XA^GFA,4,4,1,:B64:!!!!:0000^FS^FO0,0^FDx^FS^XZ",
 		"^XA^CD",
 		"^XA^CD\xe9^FO1\xe92^FDA^FS^XZ",
 		"^XA^CD^^FO1^2^FDA^FS^XZ",
@@ -1102,6 +1138,23 @@ func roundTripInputs() []string {
 func checkRoundTrip(t *testing.T, src string) {
 	t.Helper()
 	labels := mustParseAll(t, src)
+	// A parsed graphic gives its dots, and no more of them than its count.
+	// The hex digits the parser stored read back as themselves, so Bitmap
+	// decodes them a second time safely.
+	for _, label := range labels {
+		for _, cmd := range label.Commands() {
+			gf, ok := cmd.(*GraphicField)
+			if !ok {
+				continue
+			}
+			if dots := gf.Bitmap(); gf.TotalBytes > 0 && len(dots) > gf.TotalBytes {
+				t.Fatalf("a graphic of %d bytes has a bitmap of %d", gf.TotalBytes, len(dots))
+			}
+			if digits, ok := graphicFieldHex(gf.Data, gf.BytesPerRow); gf.Format == GraphicFieldASCII && ok && digits != gf.Data {
+				t.Fatalf("the data of a parsed graphic, %d digits, reads back as %d digits", len(gf.Data), len(digits))
+			}
+		}
+	}
 	if len(labels) > 0 {
 		if got := joinZPL(labels); got != src {
 			t.Fatalf("joined ZPL mismatch\n got %q\nwant %q", got, src)

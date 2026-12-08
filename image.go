@@ -127,11 +127,6 @@ func (c *ImageConverter) ConvertBinary(img image.Image) *GraphicField {
 // ConvertZ64 converts an image to a ZPL GraphicField using Z64 compression.
 // Z64 is base64-encoded zlib-compressed data, which is typically much smaller
 // than ASCII hex format for complex images.
-//
-// The renderer draws a Z64 graphic wrongly in a built label: it reads the
-// compressed text as hex. To render a built label, use
-// [ImageConverter.Convert] or [ImageConverter.ConvertBinary], or parse the
-// label's ZPL first, which decompresses the graphic.
 func (c *ImageConverter) ConvertZ64(img image.Image) *GraphicField {
 	bounds := img.Bounds()
 	width := bounds.Dx()
@@ -168,17 +163,18 @@ func (c *ImageConverter) ConvertZ64(img image.Image) *GraphicField {
 
 	return &GraphicField{
 		Format:      GraphicFieldASCII, // Z64 uses A format with special data prefix
-		DataBytes:   len(compressed.Bytes()),
+		DataBytes:   totalBytes,        // Zebra's guide: for ASCII data this count should match the next one
 		TotalBytes:  totalBytes,
 		BytesPerRow: bytesPerRow,
 		Data:        z64Data,
 	}
 }
 
-// crc16CCITT calculates CRC-16-CCITT checksum used by ZPL Z64 format.
+// crc16CCITT returns the CRC that a printer checks :B64: and :Z64: text
+// with, as four hex digits: CRC-16 with the CCITT polynomial 0x1021,
+// started at 0 (CRC-16/XMODEM).
 func crc16CCITT(data []byte) string {
-	// CRC-16-CCITT polynomial: 0x1021, initial value: 0xFFFF
-	crc := uint16(0xFFFF)
+	var crc uint16
 
 	for _, b := range data {
 		crc ^= uint16(b) << 8
@@ -203,7 +199,6 @@ func crc16CCITT(data []byte) string {
 }
 
 // ImageToGraphicFieldZ64 converts an image to a GraphicField using Z64 compression.
-// [ImageConverter.ConvertZ64] says how such a graphic renders.
 func ImageToGraphicFieldZ64(img image.Image) *GraphicField {
 	return NewImageConverter().ConvertZ64(img)
 }

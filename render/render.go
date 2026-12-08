@@ -53,8 +53,9 @@
 //   - Code 128 modes U and D are drawn as mode N (issue 68).
 //   - A QR code (^BQ) with manual data input or mixed mode is drawn with its
 //     switch characters as data (issue 80).
-//   - A compressed binary graphic (^GFC) is not drawn (issue 64). Neither is
-//     a graphic recalled with ^XG or ^IM (issue 48).
+//   - A compressed binary graphic (^GFC) is not drawn: Zebra has not
+//     published its compression (issue 86). Neither is a graphic recalled
+//     with ^XG or ^IM (issue 48).
 //   - A Z64 graphic in a built label is read as hex and drawn wrongly. In a
 //     parsed label it is drawn right (issue 70).
 //   - Only font 0 is drawn with shapes traced from Zebra prints. Fonts A to
@@ -156,8 +157,9 @@ func (r *Renderer) WithIgnoreLabelHome(ignore bool) *Renderer {
 //
 // Render returns an error when the Renderer's DPI is not zero, 203, 300 or
 // 600, and when the label's size is one a render does not draw: see Label
-// Size in the package overview. A barcode whose data cannot be encoded is
-// left out of the image, and Render returns no error for it.
+// Size in the package overview. A barcode whose data cannot be encoded and
+// a compressed binary graphic (^GFC) are left out of the image, and Render
+// returns no error for either.
 func (r *Renderer) Render(label *zpl.Label) (image.Image, error) {
 	// A zero-value Renderer literal has no DPI; treat it as the 203 DPI default
 	// so the fallback canvas is never 0×0.
@@ -956,7 +958,9 @@ func (c *canvas) drawEllipse(ellipse *zpl.GraphicEllipse) {
 	}
 }
 
-// drawGraphicField renders a bitmap graphic field at the current position.
+// drawGraphicField renders a bitmap graphic field at the current position. A
+// compressed binary graphic (^GFC) draws nothing: Zebra has not published
+// its compression (issue 86).
 func (c *canvas) drawGraphicField(gf *zpl.GraphicField) {
 	x := c.curX
 	y := c.curY

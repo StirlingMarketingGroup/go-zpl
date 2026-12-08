@@ -297,7 +297,7 @@ The renderer does not draw every command below yet. The known gaps:
 - A Code 128 barcode is always drawn upright, and `^FW` turns no barcode ([#72](https://github.com/StirlingMarketingGroup/go-zpl/issues/72)).
 - Code 128 modes U and D are drawn as mode N ([#68](https://github.com/StirlingMarketingGroup/go-zpl/issues/68)).
 - A QR code (`^BQ`) with manual data input or mixed mode is drawn with its switch characters as data ([#80](https://github.com/StirlingMarketingGroup/go-zpl/issues/80)).
-- A compressed binary graphic (`^GFC`) is not drawn ([#64](https://github.com/StirlingMarketingGroup/go-zpl/issues/64)). Neither is a graphic recalled with `^XG` or `^IM` ([#48](https://github.com/StirlingMarketingGroup/go-zpl/issues/48)).
+- A compressed binary graphic (`^GFC`) is not drawn: Zebra has not published its compression ([#86](https://github.com/StirlingMarketingGroup/go-zpl/issues/86)). Neither is a graphic recalled with `^XG` or `^IM` ([#48](https://github.com/StirlingMarketingGroup/go-zpl/issues/48)).
 - A Z64 graphic in a label built in Go is read as hex and drawn wrongly. In parsed ZPL it is drawn right ([#70](https://github.com/StirlingMarketingGroup/go-zpl/issues/70)).
 - Only font 0 is drawn with shapes traced from Zebra prints. Fonts A to E are drawn with stand-in typefaces, and every other font with font 0's typeface ([#49](https://github.com/StirlingMarketingGroup/go-zpl/issues/49)).
 - `^FW` turns text whose font command asks for normal orientation, such as `^A0N` ([#73](https://github.com/StirlingMarketingGroup/go-zpl/issues/73)).

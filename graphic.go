@@ -230,8 +230,10 @@ const (
 	GraphicFieldASCII GraphicFieldFormat = 'A'
 	// GraphicFieldBinary is binary format (^GFB).
 	GraphicFieldBinary GraphicFieldFormat = 'B'
-	// GraphicFieldCompressed is compressed binary format (^GFC). The parser
-	// builds no graphic for it, and the renderer draws none.
+	// GraphicFieldCompressed is compressed binary format (^GFC). Zebra has
+	// not published its compression, so a parsed graphic keeps its bytes as
+	// they were sent, in BinaryData, and the renderer draws nothing for it
+	// (issue 86).
 	GraphicFieldCompressed GraphicFieldFormat = 'C'
 )
 
@@ -242,7 +244,7 @@ type GraphicField struct {
 	TotalBytes  int    // Total bytes comprising the graphic
 	BytesPerRow int    // Number of bytes per row
 	Data        string // Hex data (for ASCII format)
-	BinaryData  []byte // Binary data (for binary format)
+	BinaryData  []byte // The bytes as sent (for the binary and compressed binary formats)
 }
 
 // NewGraphicFieldASCII creates a new graphic field with ASCII hex data.
@@ -269,10 +271,12 @@ func NewGraphicFieldBinary(bytesPerRow int, data []byte) *GraphicField {
 
 // ZPL returns the ZPL representation.
 func (g *GraphicField) ZPL() string {
-	if g.Format == GraphicFieldBinary {
-		return fmt.Sprintf("^GF%c,%d,%d,%d,%s", g.Format, g.DataBytes, g.TotalBytes, g.BytesPerRow, string(g.BinaryData))
+	data := g.Data
+	switch g.Format {
+	case GraphicFieldBinary, GraphicFieldCompressed:
+		data = string(g.BinaryData)
 	}
-	return fmt.Sprintf("^GF%c,%d,%d,%d,%s", g.Format, g.DataBytes, g.TotalBytes, g.BytesPerRow, g.Data)
+	return fmt.Sprintf("^GF%c,%d,%d,%d,%s", g.Format, g.DataBytes, g.TotalBytes, g.BytesPerRow, data)
 }
 
 // WriteTo writes the ZPL to the writer.

@@ -1102,6 +1102,13 @@ func roundTripInputs() []string {
 	fmt.Fprintf(&gfb, "^XA^GFB,%d,%d,1,", len(payload), len(payload))
 	gfb.Write(payload)
 	gfb.WriteString("^FS^XZ")
+	// A built label with every shape, one of them reversed.
+	shapes := NewLabel().
+		Box(10, 10, 50, 50, 50).
+		ReverseField().Circle(20, 20, 20, 2).
+		Add(NewFieldOrigin(30, 30)).Add(NewGraphicDiagonalLine(10, 10, 2)).
+		Add(NewFieldOrigin(40, 40)).Add(NewGraphicEllipse(10, 20, 2)).
+		TextField(100, 10, Font0, 30, 30, "Name")
 	return []string{
 		"^XA^MD30^FO0,0^FDX^FS^XZ",
 		"^XA^FO0,0^FVName^FS^XZ",
@@ -1132,6 +1139,7 @@ func roundTripInputs() []string {
 		"^XA^CD",
 		"^XA^CD\xe9^FO1\xe92^FDA^FS^XZ",
 		"^XA^CD^^FO1^2^FDA^FS^XZ",
+		shapes.ZPL(),
 	}
 }
 

@@ -122,6 +122,10 @@
 //		Add(zpl.NewFieldData("Rotated Text"))
 //	cmds := label.Commands()
 //
+// Each command that draws writes the ^FS that ends its field: field data, a
+// barcode, a box, a circle, a diagonal line, an ellipse, a symbol and a
+// graphic. Give each one its own [NewFieldOrigin] or [NewFieldTypeset].
+//
 // # Command-Line Tools
 //
 //	go install github.com/StirlingMarketingGroup/go-zpl/cmd/zplrender@latest

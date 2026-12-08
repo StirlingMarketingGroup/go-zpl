@@ -10,7 +10,8 @@ import (
 	"strings"
 )
 
-// GraphicBox represents a ^GB command for drawing boxes/rectangles.
+// GraphicBox represents a ^GB command for drawing boxes/rectangles. The ZPL
+// method writes the command and the ^FS that ends its field.
 type GraphicBox struct {
 	Width        int // In dots
 	Height       int // In dots
@@ -46,7 +47,7 @@ func (g *GraphicBox) WithCornerRadius(radius int) *GraphicBox {
 
 // ZPL returns the ZPL representation.
 func (g *GraphicBox) ZPL() string {
-	return fmt.Sprintf("^GB%d,%d,%d,%c,%d", g.Width, g.Height, g.Thickness, g.Color, g.CornerRadius)
+	return fmt.Sprintf("^GB%d,%d,%d,%c,%d^FS", g.Width, g.Height, g.Thickness, g.Color, g.CornerRadius)
 }
 
 // WriteTo writes the ZPL to the writer.
@@ -55,7 +56,8 @@ func (g *GraphicBox) WriteTo(w io.Writer) (int64, error) {
 	return int64(n), err
 }
 
-// GraphicCircle represents a ^GC command for drawing circles.
+// GraphicCircle represents a ^GC command for drawing circles. The ZPL method
+// writes the command and the ^FS that ends its field.
 type GraphicCircle struct {
 	Diameter  int
 	Thickness int
@@ -79,7 +81,7 @@ func (g *GraphicCircle) WithColor(color LineColor) *GraphicCircle {
 
 // ZPL returns the ZPL representation.
 func (g *GraphicCircle) ZPL() string {
-	return fmt.Sprintf("^GC%d,%d,%c", g.Diameter, g.Thickness, g.Color)
+	return fmt.Sprintf("^GC%d,%d,%c^FS", g.Diameter, g.Thickness, g.Color)
 }
 
 // WriteTo writes the ZPL to the writer.
@@ -99,6 +101,7 @@ const (
 )
 
 // GraphicDiagonalLine represents a ^GD command for drawing diagonal lines.
+// The ZPL method writes the command and the ^FS that ends its field.
 type GraphicDiagonalLine struct {
 	Width       int
 	Height      int
@@ -138,7 +141,7 @@ func (g *GraphicDiagonalLine) WithRightLeaning() *GraphicDiagonalLine {
 
 // ZPL returns the ZPL representation.
 func (g *GraphicDiagonalLine) ZPL() string {
-	return fmt.Sprintf("^GD%d,%d,%d,%c,%c", g.Width, g.Height, g.Thickness, g.Color, g.Orientation)
+	return fmt.Sprintf("^GD%d,%d,%d,%c,%c^FS", g.Width, g.Height, g.Thickness, g.Color, g.Orientation)
 }
 
 // WriteTo writes the ZPL to the writer.
@@ -147,7 +150,8 @@ func (g *GraphicDiagonalLine) WriteTo(w io.Writer) (int64, error) {
 	return int64(n), err
 }
 
-// GraphicEllipse represents a ^GE command for drawing ellipses.
+// GraphicEllipse represents a ^GE command for drawing ellipses. The ZPL
+// method writes the command and the ^FS that ends its field.
 type GraphicEllipse struct {
 	Width     int
 	Height    int
@@ -173,7 +177,7 @@ func (g *GraphicEllipse) WithColor(color LineColor) *GraphicEllipse {
 
 // ZPL returns the ZPL representation.
 func (g *GraphicEllipse) ZPL() string {
-	return fmt.Sprintf("^GE%d,%d,%d,%c", g.Width, g.Height, g.Thickness, g.Color)
+	return fmt.Sprintf("^GE%d,%d,%d,%c^FS", g.Width, g.Height, g.Thickness, g.Color)
 }
 
 // WriteTo writes the ZPL to the writer.
@@ -182,8 +186,9 @@ func (g *GraphicEllipse) WriteTo(w io.Writer) (int64, error) {
 	return int64(n), err
 }
 
-// GraphicSymbol represents a ^GS command for printing symbols.
-// The renderer does not draw it yet.
+// GraphicSymbol represents a ^GS command for printing symbols. The ZPL method
+// writes the command, the symbol as its field data and the ^FS that ends its
+// field. The renderer does not draw it yet.
 type GraphicSymbol struct {
 	Orientation Orientation
 	Height      int

@@ -14,7 +14,7 @@ import (
 )
 
 func TestParseFieldJustifyAndTextBlock(t *testing.T) {
-	for _, field := range []string{"^FO780,280,1", "^FT10,20,1", "^TBR,310,20"} {
+	for _, field := range []string{"^FO780,280,1", "^FT10,20,1", "^TBR,310,20", "^FO780,280,0", "^FT10,20,0", "^FW,1", "^FWR,0"} {
 		t.Run(field, func(t *testing.T) {
 			label, err := Parse("^XA" + field + "^FDX^FS^XZ")
 			if err != nil {
@@ -22,6 +22,31 @@ func TestParseFieldJustifyAndTextBlock(t *testing.T) {
 			}
 			if got := label.generatedZPL(); !strings.Contains(got, field) {
 				t.Errorf("parsed label generates %q, want it to keep %s", got, field)
+			}
+		})
+	}
+}
+
+// A ^FO or a ^FT keeps its own z: 1 is right, and 0 or 2 is left. A z left
+// out, and a z that is none of the three, is none.
+func TestParseFieldJustification(t *testing.T) {
+	tests := []struct {
+		command string
+		want    Command
+	}{
+		{"^FO1,2,1", &FieldOrigin{X: 1, Y: 2, Justification: JustifyRight}},
+		{"^FO1,2,0", &FieldOrigin{X: 1, Y: 2, Justification: JustifyLeft}},
+		{"^FO1,2,2", &FieldOrigin{X: 1, Y: 2, Justification: JustifyLeft}},
+		{"^FO1,2", &FieldOrigin{X: 1, Y: 2}},
+		{"^FO1,2,9", &FieldOrigin{X: 1, Y: 2}},
+		{"^FT1,2,1", &FieldTypeset{X: 1, Y: 2, Justification: JustifyRight}},
+		{"^FT1,2,2", &FieldTypeset{X: 1, Y: 2, Justification: JustifyLeft}},
+		{"^FT1,2", &FieldTypeset{X: 1, Y: 2}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.command, func(t *testing.T) {
+			if got := mustParse(t, "^XA"+tt.command+"^FDX^FS^XZ").Commands()[0]; !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("command %#v, want %#v", got, tt.want)
 			}
 		})
 	}
@@ -69,8 +94,11 @@ func TestParseReadsFontCommandsAsWritten(t *testing.T) {
 		{"^XA^CF,60^XZ", []Command{&ChangeFont{Height: 60}}},
 		{"^XA^CF,0,0,0^XZ", []Command{&ChangeFont{}}},
 		{"^XA^CFB,,20^XZ", []Command{&ChangeFont{Font: FontB, Width: 20}}},
-		{"^XA^FW,1^XZ", []Command{&FieldDirection{}}},
+		{"^XA^FW,1^XZ", []Command{&FieldDirection{Justification: JustifyRight}}},
 		{"^XA^FWr^XZ", []Command{NewFieldDirection(OrientationRotated90)}},
+		{"^XA^FWR,0^XZ", []Command{NewFieldDirection(OrientationRotated90).WithJustification(JustifyLeft)}},
+		{"^XA^FWB,2^XZ", []Command{NewFieldDirection(OrientationRotated270).WithJustification(JustifyLeft)}},
+		{"^XA^FW,7^XZ", []Command{&FieldDirection{}}},
 		{"^XA^FO10,10^A0N,20^FS^XZ", []Command{NewFieldGroup(NewFieldOrigin(10, 10), NewScalableFont(Font0, 20, 0))}},
 	}
 	for _, tt := range tests {
@@ -1507,6 +1535,7 @@ func roundTripInputs() []string {
 		"^XA^CD\xe9^FO1\xe92^FDA^FS^XZ",
 		"^XA^CD^^FO1^2^FDA^FS^XZ",
 		"^XA^CF0^CF,60^FWR^FW,1^FO0,0^A0,30^FDX^FS^FO0,40^A0N,20^FS^XZ",
+		"^XA^FWR,1^FO400,10^FDA^FS^FO400,40,0^FDB^FS^FW,2^FT400,80^FDC^FS^XZ",
 		"^XA^FO0,0^FDa^A0N,50^FS^FO0,80^FDb^FS^XZ",
 		"^XA^FO0,0^FDa^FS^FX n^FO0,60^FN1^FS^XZ",
 		"^XA^FO0,0^BCN,50^GB1,1,1^FX n^FS^FO0,60^FDx^FS^XZ",

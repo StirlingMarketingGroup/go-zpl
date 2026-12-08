@@ -192,7 +192,9 @@ func checkFieldSpans(t *testing.T, label *Label) {
 	t.Helper()
 	text := label.ZPL()
 	previousEnd := 0
-	for i, field := range label.Fields() {
+	fields := label.Fields()
+	for i := range fields {
+		field := &fields[i]
 		if field.Pos < previousEnd || field.Pos > field.End || field.End > len(text) || text[field.Pos:field.End] != field.ZPL {
 			t.Fatalf("field %d of %q: Pos %d End %d ZPL %q", i, text, field.Pos, field.End, field.ZPL)
 		}
@@ -452,6 +454,50 @@ func TestFieldHasOrigin(t *testing.T) {
 	})
 }
 
+// A field's justification is its ^FO's or ^FT's own z, or the z of the last
+// ^FW before that command, or left.
+func TestFieldJustification(t *testing.T) {
+	tests := []struct {
+		name string
+		src  string
+		want []Justification
+	}{
+		{"no z", "^XA^FO0,0^FDA^FS^XZ", []Justification{JustifyLeft}},
+		{"^FO z 1", "^XA^FO0,0,1^FDA^FS^XZ", []Justification{JustifyRight}},
+		{"^FT z 1", "^XA^FT0,30,1^FDA^FS^XZ", []Justification{JustifyRight}},
+		{"z 0", "^XA^FO0,0,0^FDA^FS^XZ", []Justification{JustifyLeft}},
+		{"z 2 is left", "^XA^FO0,0,2^FDA^FS^XZ", []Justification{JustifyLeft}},
+		{"^FW z", "^XA^FW,1^FO0,0^FDA^FS^FT0,80^FDB^FS^XZ", []Justification{JustifyRight, JustifyRight}},
+		{"own z beats ^FW", "^XA^FW,1^FO0,0,0^FDA^FS^FT0,80,2^FDB^FS^XZ", []Justification{JustifyLeft, JustifyLeft}},
+		{"^FW with no z keeps it", "^XA^FW,1^FWR^FO0,0^FDA^FS^XZ", []Justification{JustifyRight}},
+		{"a later ^FW", "^XA^FW,1^FO0,0^FDA^FS^FW,0^FO0,40^FDB^FS^XZ", []Justification{JustifyRight, JustifyLeft}},
+		{"^FW after the field's ^FO", "^XA^FO0,0^FW,1^FDA^FS^FO0,40^FDB^FS^XZ", []Justification{JustifyLeft, JustifyRight}},
+		{"a z that is none of the three", "^XA^FW,1^FO0,0,7^FDA^FS^XZ", []Justification{JustifyRight}},
+		{"no ^FO and no ^FT", "^XA^FW,1^FDA^FS^XZ", []Justification{0}},
+		{"the last ^FO or ^FT counts", "^XA^FO0,0,1^FT0,30^FDA^FS^XZ", []Justification{JustifyLeft}},
+		{"another delimiter", "^XA^CD;^FW;1^FO0;0^FDA^FS^XZ", []Justification{JustifyRight}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fields := mustParse(t, tt.src).Fields()
+			got := make([]Justification, len(fields))
+			for i, field := range fields {
+				got[i] = field.Justification
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Fatalf("justification %q, want %q", got, tt.want)
+			}
+		})
+	}
+
+	t.Run("^FW's z lasts for its own label", func(t *testing.T) {
+		labels := mustParseAll(t, "^XA^FW,1^FO0,0^FDA^FS^XZ^XA^FO0,0^FDB^FS^XZ")
+		if first, second := labels[0].Fields()[0].Justification, labels[1].Fields()[0].Justification; first != JustifyRight || second != JustifyLeft {
+			t.Fatalf("justification %q then %q, want %q then %q", first, second, JustifyRight, JustifyLeft)
+		}
+	})
+}
+
 func TestFieldFont(t *testing.T) {
 	tests := []struct {
 		name string
@@ -486,7 +532,7 @@ func TestFieldFont(t *testing.T) {
 
 		{"^FW", "^XA^FWR^FO0,0^FDA^FS^XZ", []ScalableFont{{Font0, OrientationRotated90, 0, 0}}},
 		{"^FW and ^CF", "^XA^FWR^CF0,40^FO0,0^FDA^FS^XZ", []ScalableFont{{Font0, OrientationRotated90, 40, 0}}},
-		{"^FW names no rotation", "^XA^FWR^FW,1^FO0,0^FDA^FS^XZ", []ScalableFont{{Font0, OrientationRotated90, 0, 0}}},
+		{"^FW names no rotation", "^XA^FWR^FW,0^FO0,0^FDA^FS^XZ", []ScalableFont{{Font0, OrientationRotated90, 0, 0}}},
 		{"^FW and ^A with no orientation", "^XA^FWR^FO0,0^A0,40^FDA^FS^XZ", []ScalableFont{{Font0, OrientationRotated90, 40, 0}}},
 		{"^A names its orientation", "^XA^FWR^FO0,0^A0N,40^FDA^FS^XZ", []ScalableFont{{Font0, OrientationNormal, 40, 0}}},
 		{"^FWB and ^A0I", "^XA^FWB^FO0,0^A0I,40^FDA^FS^XZ", []ScalableFont{{Font0, OrientationRotated180, 40, 0}}},
@@ -494,7 +540,7 @@ func TestFieldFont(t *testing.T) {
 		{"^FW inside a field stays", "^XA^FO0,0^A0,30^FWR^FDa^FS^FO0,20^FDb^FS^XZ", []ScalableFont{{Font0, OrientationRotated90, 30, 0}, {Font0, OrientationRotated90, 0, 0}}},
 		{"^FW after the field's ^A", "^XA^FO0,0^A0N,40^FWB^FDA^FS^FO0,50^FDB^FS^XZ", []ScalableFont{{Font0, OrientationRotated270, 40, 0}, {Font0, OrientationRotated270, 0, 0}}},
 		{"^FW before the field's ^A", "^XA^FO0,0^FWB^A0N,40^FDA^FS^XZ", []ScalableFont{{Font0, OrientationNormal, 40, 0}}},
-		{"^FW with no rotation after the field's ^A", "^XA^FWR^FO0,0^A0N,40^FW,1^FDA^FS^XZ", []ScalableFont{{Font0, OrientationNormal, 40, 0}}},
+		{"^FW with no rotation after the field's ^A", "^XA^FWR^FO0,0^A0N,40^FW,0^FDA^FS^XZ", []ScalableFont{{Font0, OrientationNormal, 40, 0}}},
 		{"^A names sizes of 0 under ^CF sizes of 0", "^XA^CF,0,0,0^FO0,0^AdN,0,0^FDA^FS^XZ", []ScalableFont{{FontD, OrientationNormal, 0, 0}}},
 		{"^A with a size after one without", "^XA^CF0,60^FO0,0^A0N^A0N,,40^FDA^FS^XZ", []ScalableFont{{Font0, OrientationNormal, 0, 40}}},
 
@@ -738,7 +784,7 @@ func TestFieldCharacterSet(t *testing.T) {
 // writes the ^FS that ends its field.
 func TestBuiltShapesReadBackAsFields(t *testing.T) {
 	textField := Field{
-		ZPL: "^FO100,10\n^A0N,30,30\n^FDName^FS\n", X: 100, Y: 10, HasOrigin: true, Kind: FieldText,
+		ZPL: "^FO100,10\n^A0N,30,30\n^FDName^FS\n", X: 100, Y: 10, HasOrigin: true, Justification: JustifyLeft, Kind: FieldText,
 		HasData: true, Data: "Name", CharacterSet: CharSetUTF8, Font: ScalableFont{Font0, OrientationNormal, 30, 30},
 	}
 	tests := []struct {
@@ -751,25 +797,25 @@ func TestBuiltShapesReadBackAsFields(t *testing.T) {
 			name:  "box",
 			label: NewLabel().Box(10, 20, 50, 60, 2).TextField(100, 10, Font0, 30, 30, "Name"),
 			zpl:   "^XA\n^FO10,20\n^GB50,60,2,B,0^FS\n^FO100,10\n^A0N,30,30\n^FDName^FS\n^XZ\n",
-			want:  []Field{{ZPL: "^FO10,20\n^GB50,60,2,B,0^FS\n", X: 10, Y: 20, HasOrigin: true, Kind: FieldGraphic}, textField},
+			want:  []Field{{ZPL: "^FO10,20\n^GB50,60,2,B,0^FS\n", X: 10, Y: 20, HasOrigin: true, Justification: JustifyLeft, Kind: FieldGraphic}, textField},
 		},
 		{
 			name:  "circle",
 			label: NewLabel().Circle(10, 20, 50, 2).TextField(100, 10, Font0, 30, 30, "Name"),
 			zpl:   "^XA\n^FO10,20\n^GC50,2,B^FS\n^FO100,10\n^A0N,30,30\n^FDName^FS\n^XZ\n",
-			want:  []Field{{ZPL: "^FO10,20\n^GC50,2,B^FS\n", X: 10, Y: 20, HasOrigin: true, Kind: FieldGraphic}, textField},
+			want:  []Field{{ZPL: "^FO10,20\n^GC50,2,B^FS\n", X: 10, Y: 20, HasOrigin: true, Justification: JustifyLeft, Kind: FieldGraphic}, textField},
 		},
 		{
 			name:  "diagonal line",
 			label: NewLabel().Add(NewFieldOrigin(10, 20)).Add(NewGraphicDiagonalLine(50, 60, 2)).TextField(100, 10, Font0, 30, 30, "Name"),
 			zpl:   "^XA\n^FO10,20\n^GD50,60,2,B,R^FS\n^FO100,10\n^A0N,30,30\n^FDName^FS\n^XZ\n",
-			want:  []Field{{ZPL: "^FO10,20\n^GD50,60,2,B,R^FS\n", X: 10, Y: 20, HasOrigin: true, Kind: FieldGraphic}, textField},
+			want:  []Field{{ZPL: "^FO10,20\n^GD50,60,2,B,R^FS\n", X: 10, Y: 20, HasOrigin: true, Justification: JustifyLeft, Kind: FieldGraphic}, textField},
 		},
 		{
 			name:  "ellipse",
 			label: NewLabel().Add(NewFieldOrigin(10, 20)).Add(NewGraphicEllipse(50, 60, 2)).TextField(100, 10, Font0, 30, 30, "Name"),
 			zpl:   "^XA\n^FO10,20\n^GE50,60,2,B^FS\n^FO100,10\n^A0N,30,30\n^FDName^FS\n^XZ\n",
-			want:  []Field{{ZPL: "^FO10,20\n^GE50,60,2,B^FS\n", X: 10, Y: 20, HasOrigin: true, Kind: FieldGraphic}, textField},
+			want:  []Field{{ZPL: "^FO10,20\n^GE50,60,2,B^FS\n", X: 10, Y: 20, HasOrigin: true, Justification: JustifyLeft, Kind: FieldGraphic}, textField},
 		},
 		{
 			name: "a reversed circle between a box and text",
@@ -779,8 +825,8 @@ func TestBuiltShapesReadBackAsFields(t *testing.T) {
 				TextField(100, 10, Font0, 30, 30, "Name"),
 			zpl: "^XA\n^FO10,10\n^GB50,50,50,B,0^FS\n^FO20,20\n^FR\n^GC20,2,B^FS\n^FO100,10\n^A0N,30,30\n^FDName^FS\n^XZ\n",
 			want: []Field{
-				{ZPL: "^FO10,10\n^GB50,50,50,B,0^FS\n", X: 10, Y: 10, HasOrigin: true, Kind: FieldGraphic},
-				{ZPL: "^FO20,20\n^FR\n^GC20,2,B^FS\n", X: 20, Y: 20, HasOrigin: true, Kind: FieldGraphic},
+				{ZPL: "^FO10,10\n^GB50,50,50,B,0^FS\n", X: 10, Y: 10, HasOrigin: true, Justification: JustifyLeft, Kind: FieldGraphic},
+				{ZPL: "^FO20,20\n^FR\n^GC20,2,B^FS\n", X: 20, Y: 20, HasOrigin: true, Justification: JustifyLeft, Kind: FieldGraphic},
 				textField,
 			},
 		},
@@ -788,7 +834,7 @@ func TestBuiltShapesReadBackAsFields(t *testing.T) {
 			name:  "a shape as the last field",
 			label: NewLabel().TextField(100, 10, Font0, 30, 30, "Name").Box(10, 20, 50, 60, 2),
 			zpl:   "^XA\n^FO100,10\n^A0N,30,30\n^FDName^FS\n^FO10,20\n^GB50,60,2,B,0^FS\n^XZ\n",
-			want:  []Field{textField, {ZPL: "^FO10,20\n^GB50,60,2,B,0^FS\n", X: 10, Y: 20, HasOrigin: true, Kind: FieldGraphic}},
+			want:  []Field{textField, {ZPL: "^FO10,20\n^GB50,60,2,B,0^FS\n", X: 10, Y: 20, HasOrigin: true, Justification: JustifyLeft, Kind: FieldGraphic}},
 		},
 	}
 	for _, tt := range tests {
@@ -1173,7 +1219,7 @@ func TestDeleteFieldBetweenCommentAndControlCommand(t *testing.T) {
 	}
 	want := []Field{{
 		ZPL: "!FO0,10!FDB!FS", Pos: 18, End: 32, Kind: FieldText,
-		Y: 10, HasOrigin: true,
+		Y: 10, HasOrigin: true, Justification: JustifyLeft,
 		Data: "B", HasData: true, DataPos: 28, DataEnd: 29, CharacterSet: 28,
 		Font: ScalableFont{Font0, OrientationNormal, 0, 0},
 	}}

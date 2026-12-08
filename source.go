@@ -96,10 +96,27 @@ type Field struct {
 	// Typeset reports whether that command is a ^FT. A ^FO gives the top
 	// left corner of the field. A ^FT gives the bottom left corner of a
 	// barcode or a graphic, and the start of a baseline of text: of its one
-	// line, or of the last line that its ^FB can hold. A third parameter of
-	// 1 on either command right-justifies the field, so that upright text
-	// ends at X. The field's ZPL has that parameter.
+	// line, or of the last line that its ^FB can hold. In a right-justified
+	// field the command gives the right corner, and the end of the baseline:
+	// see Justification.
 	Typeset bool
+	// Justification is the justification of the field's ^FO or ^FT:
+	// JustifyLeft or JustifyRight. Right justification puts the right of
+	// text that has no block, of a barcode and of a graphic at the point. A
+	// ^FO then gives the top right corner of the field's box, turned or not.
+	// A ^FT gives the end of the text's baseline, or the right end of the
+	// base of a barcode or a graphic: a point that turns with the field. A
+	// block stays where its ^FO or ^FT puts it: the lines of a ^TB end at
+	// the block's far side, and a ^FB keeps its own alignment.
+	//
+	// It is the command's own third parameter, z: 1 is right, and 0 or 2,
+	// automatic, is left. A command with no z, or with a z that is none of
+	// the three, takes the z of the last ^FW before it in the label, and is
+	// left when no ^FW gives one: a ^FW later in the field does not change
+	// it. Zebra's guide says a printer keeps a ^FW until it is given another
+	// or turned off: Fields starts each label at left, as the renderer does.
+	// A field with no ^FO and no ^FT has none: 0.
+	Justification Justification
 	// HasOrigin reports whether the field's own commands say where it is. A
 	// ^FO does: it puts a coordinate it leaves out at 0. A ^FT does when it
 	// gives both coordinates: a printer puts a ^FT that leaves one out after
@@ -170,8 +187,8 @@ type Field struct {
 
 // Fields returns the fields of a parsed label in source order. The index of a
 // field is what SetFieldData, DeleteField and InsertField take. Each field
-// says what it is, where it is in the label's text and on the label, and what
-// font its text is drawn in.
+// says what it is, where it is in the label's text and on the label, how it
+// is justified, and what font its text is drawn in.
 //
 // A command that sets printer state (^CF, ^BY, ^CI) between two fields is in
 // neither. One written inside a field, after its ^FO, is part of that field's
@@ -189,6 +206,7 @@ func (l *Label) Fields() []Field {
 		fields[i].X = field.x
 		fields[i].Y = field.y
 		fields[i].Typeset = field.typeset
+		fields[i].Justification = field.justification
 		fields[i].HasOrigin = field.hasOrigin
 		fields[i].Kind = field.kind
 		fields[i].Font = field.font

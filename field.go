@@ -3,6 +3,7 @@ package zpl
 import (
 	"fmt"
 	"io"
+	"strings"
 )
 
 // FieldOrigin represents a ^FO command for positioning fields.
@@ -36,8 +37,10 @@ func (f *FieldOrigin) WriteTo(w io.Writer) (int64, error) {
 
 // FieldData represents a ^FD command containing field data.
 //
-// The ZPL method writes ^FD, Data as it is, then ^FS. A ^ in Data starts a
-// command: see [EscapeFieldData].
+// Data is the field's data, with no ^FH escapes in it. The ZPL method writes
+// ^FD, Data and ^FS. When Data holds a control character, a ^ or a ~, it
+// writes a ^FH first and those bytes as hex escapes, so no text in Data can
+// start a command: "a^b" is written as ^FH^FDa_5Eb^FS.
 type FieldData struct {
 	Data string
 }
@@ -47,9 +50,21 @@ func NewFieldData(data string) *FieldData {
 	return &FieldData{Data: data}
 }
 
+// fieldDataZPL returns data as a ^FD command and the ^FS that ends its
+// field. Field data cannot hold a control character, a ^ or a ~ as it is:
+// data that holds one is written under a ^FH, as hex escapes.
+func fieldDataZPL(data string) string {
+	for i := 0; i < len(data); i++ {
+		if needsHexEscape(data[i], defaultPrefixes) {
+			return "^FH^FD" + encodeHexEscapes(data, '_', defaultPrefixes) + "^FS"
+		}
+	}
+	return "^FD" + data + "^FS"
+}
+
 // ZPL returns the ZPL representation.
 func (f *FieldData) ZPL() string {
-	return fmt.Sprintf("^FD%s^FS", f.Data)
+	return fieldDataZPL(f.Data)
 }
 
 // WriteTo writes the ZPL to the writer.
@@ -241,9 +256,14 @@ func NewComment(text string) *Comment {
 	return &Comment{Text: text}
 }
 
-// ZPL returns the ZPL representation.
+// commentPrefixToSpace writes a space for each ^ and ~ of a comment. A comment
+// has no escape for them: a printer ends it there and reads a command.
+var commentPrefixToSpace = strings.NewReplacer("^", " ", "~", " ")
+
+// ZPL returns the ZPL representation. It writes a space in place of each ^
+// and ~ in Text.
 func (c *Comment) ZPL() string {
-	return fmt.Sprintf("^FX %s", c.Text)
+	return "^FX " + commentPrefixToSpace.Replace(c.Text)
 }
 
 // WriteTo writes the ZPL to the writer.

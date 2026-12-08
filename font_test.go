@@ -1,6 +1,8 @@
 package zpl
 
 import (
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -87,6 +89,51 @@ func TestCharacterSet(t *testing.T) {
 				t.Errorf("ZPL() = %s, want %s", got, tt.wantZPL)
 			}
 		})
+	}
+}
+
+func TestCharacterSetEncoding(t *testing.T) {
+	tests := []struct {
+		characterSet int
+		data         string
+		text         string
+	}{
+		{13, "PRIORITY MAIL\xa9", "PRIORITY MAIL®"},
+		{0, "PRIORITY MAIL\xa9", "PRIORITY MAIL®"},
+		{27, "ADVANTAGE\x99", "ADVANTAGE™"},
+		{28, "™", "™"},
+		{28, "caf\xe9", "caf\xe9"}, // bytes that are not UTF-8 pass through
+	}
+	for _, tt := range tests {
+		t.Run(strconv.Itoa(tt.characterSet), func(t *testing.T) {
+			textEncoding, err := CharacterSetEncoding(tt.characterSet)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if text, err := textEncoding.NewDecoder().String(tt.data); err != nil || text != tt.text {
+				t.Errorf("decoded %q as %q, %v, want %q", tt.data, text, err, tt.text)
+			}
+			if data, err := textEncoding.NewEncoder().String(tt.text); err != nil || data != tt.data {
+				t.Errorf("encoded %q as %q, %v, want %q", tt.text, data, err, tt.data)
+			}
+		})
+	}
+
+	// A character the set has no byte for is an error, not a stand-in byte.
+	for _, characterSet := range []int{13, 27} {
+		textEncoding, err := CharacterSetEncoding(characterSet)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if data, err := textEncoding.NewEncoder().String("Łódź"); err == nil {
+			t.Errorf("set %d encoded Łódź as %q", characterSet, data)
+		}
+	}
+
+	for _, characterSet := range []int{-1, 14, 26, 29, 31, 36} {
+		if _, err := CharacterSetEncoding(characterSet); err == nil || !strings.Contains(err.Error(), strconv.Itoa(characterSet)) {
+			t.Errorf("set %d: error %v", characterSet, err)
+		}
 	}
 }
 

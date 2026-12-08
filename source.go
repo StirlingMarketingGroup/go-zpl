@@ -42,6 +42,13 @@ type Field struct {
 	// HasData reports whether the field has a ^FD or ^FV command. A ^GB box
 	// has none.
 	HasData bool
+	// CharacterSet is the ^CI set in force where the field's data is read:
+	// the one the last ^CI before it in the label selects, or 28, UTF-8, when
+	// the label has none before it. A printer does not start at 28: it keeps
+	// the set it was last given, and starts at 0. [CharacterSetEncoding]
+	// gives the encoding that turns Data into text and text into data.
+	// CharacterSet is 0 when HasData is false.
+	CharacterSet int
 }
 
 // Fields returns the fields of a parsed label in source order. The index of a
@@ -62,6 +69,7 @@ func (l *Label) Fields() []Field {
 			continue
 		}
 		fields[i].HasData = true
+		fields[i].CharacterSet = field.characterSet
 		fields[i].Data = l.parsed.text[field.dataStart:field.dataEnd]
 		if field.hexIndicator != 0 {
 			fields[i].Data = decodeHexEscapes(fields[i].Data, field.hexIndicator)
@@ -77,10 +85,12 @@ func (l *Label) Fields() []Field {
 // When the field has a ^FH, control characters, the caret, the tilde and the
 // ^FH indicator in data are written as hex escapes, so data read from Fields
 // can be written back. When it has none, data that holds the caret is an
-// error: the caret would start a command. The caret is ^ and the tilde is ~,
-// unless a ^CC or ^CT before the data changed them. After a ^CC that made the
-// caret the ^FH indicator or a hex digit, data whose escapes would hold the
-// caret is an error too.
+// error: the caret would start a command. A tilde and a control character
+// are written as they are there, so a field that takes data from a user
+// needs a ^FH before its ^FD. The caret is ^ and the tilde is ~, unless a ^CC
+// or ^CT before the data changed them. After a ^CC that made the caret the
+// ^FH indicator or a hex digit, data whose escapes would hold the caret is an
+// error too.
 //
 // Data is the whole text of the data command, as Fields returns it. For a QR
 // code it starts with the switches and a comma: "MA,https://example.com".
@@ -104,22 +114,13 @@ func (l *Label) SetFieldData(index int, data string) error {
 		return nil
 	}
 
-	var escaped strings.Builder
-	for i := 0; i < len(data); i++ {
-		if data[i] < 0x20 || data[i] == 0x7f || data[i] == field.dataPrefixes.caret || data[i] == field.dataPrefixes.tilde || data[i] == field.hexIndicator {
-			escaped.WriteByte(field.hexIndicator)
-			escaped.WriteByte(hexDigits[data[i]>>4])
-			escaped.WriteByte(hexDigits[data[i]&0x0F])
-			continue
-		}
-		escaped.WriteByte(data[i])
-	}
+	escaped := encodeHexEscapes(data, field.hexIndicator, field.dataPrefixes)
 	// An escape is the indicator and two hex digits. A ^CC can make one of
 	// them the caret, and the escape would then start a command.
-	if strings.IndexByte(escaped.String(), field.dataPrefixes.caret) >= 0 {
+	if strings.IndexByte(escaped, field.dataPrefixes.caret) >= 0 {
 		return fmt.Errorf("zpl: field %d cannot hold this data: a ^FH escape would hold the caret %c", index, field.dataPrefixes.caret)
 	}
-	l.spliceSource(field.dataStart, field.dataEnd, escaped.String())
+	l.spliceSource(field.dataStart, field.dataEnd, escaped)
 	return nil
 }
 
@@ -157,7 +158,9 @@ func (l *Label) DeleteField(index int) error {
 // as the graphic commands do not, InsertField adds it. The commands cannot
 // hold ^CC or ^CT. Each command is written as its ZPL, as Add writes it, and
 // each ^ and ~ that starts a command becomes the caret or the tilde in force
-// where the field goes. Field data must hold no ^ and no caret in force.
+// where the field goes. The commands of this package write a ^ and a ~ in
+// their field data as hex escapes. Field data that, as written, holds the
+// caret or the tilde in force where the field goes is an error.
 func (l *Label) InsertField(index int, commands ...Command) error {
 	if !l.writesSource() {
 		return errNotParsed
@@ -172,6 +175,10 @@ func (l *Label) InsertField(index int, commands ...Command) error {
 	// Text written after a field with no ^FS would become part of that field.
 	if index == len(fields) && index > 0 && !fields[index-1].closed {
 		return fmt.Errorf("zpl: the label's last field has no ^FS, so the new field must go before it: use index %d", index-1)
+	}
+	at, prefixes := l.parsed.xzStart, l.parsed.xzPrefixes
+	if index < len(fields) {
+		at, prefixes = fields[index].start, fields[index].prefixes
 	}
 
 	var text strings.Builder
@@ -189,6 +196,15 @@ func (l *Label) InsertField(index int, commands ...Command) error {
 			return errors.New("zpl: the commands of a field cannot hold ^XA or ^XZ")
 		case "CC", "~CC", "CT", "~CT":
 			return errors.New("zpl: the commands of a field cannot hold ^CC or ^CT")
+		case "FD", "FV":
+			// Field data cannot hold a prefix in force where the field goes.
+			// The reread below would find the caret there, but not the tilde:
+			// the parser reads a tilde in field data as data.
+			for _, prefix := range []byte{prefixes.caret, prefixes.tilde} {
+				if strings.IndexByte(cmd.text, prefix) >= 0 {
+					return fmt.Errorf("zpl: the field data of the new field, as written, cannot hold %c: where the field goes, it starts a command", prefix)
+				}
+			}
 		}
 	}
 	made := sourceFields(written, text.Len())
@@ -201,11 +217,6 @@ func (l *Label) InsertField(index int, commands ...Command) error {
 	if !made[0].closed {
 		written = append(written, sourceCommand{start: text.Len(), code: "FS"})
 		text.WriteString("^FS")
-	}
-
-	at, prefixes := l.parsed.xzStart, l.parsed.xzPrefixes
-	if index < len(fields) {
-		at, prefixes = fields[index].start, fields[index].prefixes
 	}
 
 	// A command writes ^ or ~, and the label reads the new field with the

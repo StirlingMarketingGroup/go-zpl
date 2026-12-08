@@ -296,6 +296,7 @@ The renderer does not draw every command below yet. The known gaps:
 - Code 39, EAN-13, UPC-A and Interleaved 2 of 5 barcodes, and graphic symbols (`^GS`), are not drawn. The render of a label built in Go leaves them out, and the render of parsed ZPL shows their data as plain text ([#44](https://github.com/StirlingMarketingGroup/go-zpl/issues/44), [#45](https://github.com/StirlingMarketingGroup/go-zpl/issues/45), [#46](https://github.com/StirlingMarketingGroup/go-zpl/issues/46), [#47](https://github.com/StirlingMarketingGroup/go-zpl/issues/47)).
 - A Code 128 barcode is always drawn upright, and `^FW` turns no barcode ([#72](https://github.com/StirlingMarketingGroup/go-zpl/issues/72)).
 - Code 128 modes U and D are drawn as mode N ([#68](https://github.com/StirlingMarketingGroup/go-zpl/issues/68)).
+- A QR code (`^BQ`) with manual data input or mixed mode is drawn with its switch characters as data ([#80](https://github.com/StirlingMarketingGroup/go-zpl/issues/80)).
 - A compressed binary graphic (`^GFC`) is not drawn ([#64](https://github.com/StirlingMarketingGroup/go-zpl/issues/64)). Neither is a graphic recalled with `^XG` or `^IM` ([#48](https://github.com/StirlingMarketingGroup/go-zpl/issues/48)).
 - A Z64 graphic in a label built in Go is read as hex and drawn wrongly. In parsed ZPL it is drawn right ([#70](https://github.com/StirlingMarketingGroup/go-zpl/issues/70)).
 - Only font 0 is drawn with shapes traced from Zebra prints. Fonts A to E are drawn with stand-in typefaces, and every other font with font 0's typeface ([#49](https://github.com/StirlingMarketingGroup/go-zpl/issues/49)).
@@ -303,6 +304,7 @@ The renderer does not draw every command below yet. The known gaps:
 - Some parameters change nothing, such as the corner rounding of a box (`^GB`) and the hanging indent of a field block (`^FB`). [#71](https://github.com/StirlingMarketingGroup/go-zpl/issues/71) lists them.
 - The label home (`^LH`) does not move a field that has no `^FO` and no `^FT` ([#69](https://github.com/StirlingMarketingGroup/go-zpl/issues/69)).
 - `^CD` is not read: a label that changes the parameter delimiter is drawn wrongly ([#63](https://github.com/StirlingMarketingGroup/go-zpl/issues/63)).
+- Text is read as code page 850 under `^CI0` to `^CI13`, as Windows-1252 under `^CI27` and as UTF-8 under every other set. The replaced characters of sets 0 to 12, the other code pages, and a `^CI` set before the label are not read ([#79](https://github.com/StirlingMarketingGroup/go-zpl/issues/79)).
 - `^POI` does not turn the image: the label is drawn the right way up.
 
 ### Label Control
@@ -317,13 +319,14 @@ The renderer does not draw every command below yet. The known gaps:
 ### Text & Fonts
 - `^A` - Scalable/bitmapped fonts
 - `^CF` - Change default font
-- `^CI` - Character set
+- `^CI` - Character set (`Field.CharacterSet` is the set in force at a parsed field, and `CharacterSetEncoding` turns its data into text and text into data)
 - `^FB` - Field block (text wrapping)
 - `^TB` - Text block (wraps to a width and height in dots)
 - `^FO` - Field origin
 - `^FT` - Field typeset
 - `^FD` / `^FS` - Field data / separator
-- `^FH`, `^FV` - Hex escapes in field data, and variable field data (read when parsing)
+- `^FH` - Hex escapes in field data (read when parsing; a built label writes them for a `^`, a `~` and a control character in its data)
+- `^FV` - Variable field data (read when parsing)
 - `^FR` - Field reverse
 - `^FW` - Field direction (the default rotation)
 - `^FX` - Comment

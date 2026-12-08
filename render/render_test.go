@@ -594,8 +594,8 @@ func TestRenderer_ConcurrentRenders(t *testing.T) {
 	}
 }
 
-// darkBounds renders one label at 4x6 inches and returns the box around its dark pixels.
-func darkBounds(t *testing.T, src string) image.Rectangle {
+// renderLabel renders one label at 4x6 inches.
+func renderLabel(t *testing.T, src string) image.Image {
 	t.Helper()
 	label, err := zpl.Parse(src)
 	if err != nil {
@@ -605,6 +605,13 @@ func darkBounds(t *testing.T, src string) image.Rectangle {
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
+	return img
+}
+
+// darkBounds renders one label at 4x6 inches and returns the box around its dark pixels.
+func darkBounds(t *testing.T, src string) image.Rectangle {
+	t.Helper()
+	img := renderLabel(t, src)
 	var dark image.Rectangle
 	for y := img.Bounds().Min.Y; y < img.Bounds().Max.Y; y++ {
 		for x := img.Bounds().Min.X; x < img.Bounds().Max.X; x++ {
@@ -697,21 +704,29 @@ func TestTextBlockSupersedesFieldBlock(t *testing.T) {
 	}
 }
 
-func TestDecodeFieldText(t *testing.T) {
+// The text of a field is read in the encoding of the ^CI set in force.
+func TestFieldTextCharacterSet(t *testing.T) {
 	tests := []struct {
-		name    string
-		text    string
-		charSet int
-		want    string
+		name string
+		a, b string
+		same bool
 	}{
-		{"code page 850", "PRIORITY MAIL\xa9", 13, "PRIORITY MAIL®"},
-		{"windows-1252", "ADVANTAGE\x99", 27, "ADVANTAGE™"},
-		{"utf-8", "™", 28, "™"},
+		{"code page 850", "^XA^CI13^FO20,20^A0N,60^FDMAIL\xa9^FS^XZ", "^XA^CI28^FO20,20^A0N,60^FDMAIL®^FS^XZ", true},
+		{"windows-1252", "^XA^CI27^FO20,20^A0N,60^FDGROUND\x99^FS^XZ", "^XA^CI28^FO20,20^A0N,60^FDGROUND™^FS^XZ", true},
+		{"a set with no encoding is read as UTF-8", "^XA^CI31^FO20,20^A0N,60^FDMAIL®^FS^XZ", "^XA^FO20,20^A0N,60^FDMAIL®^FS^XZ", true},
+		// One byte is a different character in each code page, and none in UTF-8.
+		{"code page 850 and windows-1252", "^XA^CI13^FO20,20^A0N,60^FDMAIL\xa9^FS^XZ", "^XA^CI27^FO20,20^A0N,60^FDMAIL\xa9^FS^XZ", false},
+		{"code page 850 and UTF-8", "^XA^CI13^FO20,20^A0N,60^FDMAIL\xa9^FS^XZ", "^XA^CI28^FO20,20^A0N,60^FDMAIL\xa9^FS^XZ", false},
+		{"windows-1252 and UTF-8", "^XA^CI27^FO20,20^A0N,60^FDGROUND\x99^FS^XZ", "^XA^CI28^FO20,20^A0N,60^FDGROUND\x99^FS^XZ", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := decodeFieldText(tt.text, tt.charSet); got != tt.want {
-				t.Errorf("decodeFieldText(%q, %d) = %q, want %q", tt.text, tt.charSet, got, tt.want)
+			a, b := renderLabel(t, tt.a), renderLabel(t, tt.b)
+			if countBlackPixels(a) == 0 || countBlackPixels(b) == 0 {
+				t.Fatal("rendered text has no dark pixels")
+			}
+			if same := imagesEqual(a, b); same != tt.same {
+				t.Fatalf("the two renders are the same: %t, want %t", same, tt.same)
 			}
 		})
 	}

@@ -2,6 +2,7 @@ package zpl
 
 import (
 	"errors"
+	"io"
 	"slices"
 	"strings"
 	"testing"
@@ -16,12 +17,12 @@ func TestFields(t *testing.T) {
 		{
 			name: "text",
 			src:  "^XA^FO10,20^A0N,30,30^FDHello^FS^XZ",
-			want: []Field{{ZPL: "^FO10,20^A0N,30,30^FDHello^FS", Data: "Hello", HasData: true}},
+			want: []Field{{ZPL: "^FO10,20^A0N,30,30^FDHello^FS", Data: "Hello", HasData: true, CharacterSet: 28}},
 		},
 		{
 			name: "barcode",
 			src:  "^XA^FO0,0^BCN,80^FDABC^FS^XZ",
-			want: []Field{{ZPL: "^FO0,0^BCN,80^FDABC^FS", Data: "ABC", HasData: true}},
+			want: []Field{{ZPL: "^FO0,0^BCN,80^FDABC^FS", Data: "ABC", HasData: true, CharacterSet: 28}},
 		},
 		{
 			name: "box",
@@ -31,45 +32,45 @@ func TestFields(t *testing.T) {
 		{
 			name: "hex",
 			src:  "^XA^FO0,0^FH_^FD_41_42^FS^XZ",
-			want: []Field{{ZPL: "^FO0,0^FH_^FD_41_42^FS", Data: "AB", HasData: true}},
+			want: []Field{{ZPL: "^FO0,0^FH_^FD_41_42^FS", Data: "AB", HasData: true, CharacterSet: 28}},
 		},
 		{
 			name: "hex applies to one data command",
 			src:  "^XA^FO0,0^FH^FD_41^FS^FO0,20^FD_41^FS^XZ",
 			want: []Field{
-				{ZPL: "^FO0,0^FH^FD_41^FS", Data: "A", HasData: true},
-				{ZPL: "^FO0,20^FD_41^FS", Data: "_41", HasData: true},
+				{ZPL: "^FO0,0^FH^FD_41^FS", Data: "A", HasData: true, CharacterSet: 28},
+				{ZPL: "^FO0,20^FD_41^FS", Data: "_41", HasData: true, CharacterSet: 28},
 			},
 		},
 		{
 			name: "line break after ^FH is not the indicator",
 			src:  "^XA\r\n^FO0,0\r\n^FH\r\n^FD_41^FS\r\n^XZ",
-			want: []Field{{ZPL: "^FO0,0\r\n^FH\r\n^FD_41^FS\r\n", Data: "A", HasData: true}},
+			want: []Field{{ZPL: "^FO0,0\r\n^FH\r\n^FD_41^FS\r\n", Data: "A", HasData: true, CharacterSet: 28}},
 		},
 		{
 			name: "variable",
 			src:  "^XA^FO0,0^FVName^FS^XZ",
-			want: []Field{{ZPL: "^FO0,0^FVName^FS", Data: "Name", HasData: true}},
+			want: []Field{{ZPL: "^FO0,0^FVName^FS", Data: "Name", HasData: true, CharacterSet: 28}},
 		},
 		{
 			name: "tilde in data",
 			src:  "^XA^FO0,0^FD~10^FS^XZ",
-			want: []Field{{ZPL: "^FO0,0^FD~10^FS", Data: "~10", HasData: true}},
+			want: []Field{{ZPL: "^FO0,0^FD~10^FS", Data: "~10", HasData: true, CharacterSet: 28}},
 		},
 		{
 			name: "state between fields",
 			src:  "^XA^CF0,30,10^FO0,0^FDA^FS^BY2^FX note^FO0,20^FDB^FS^XZ",
 			want: []Field{
-				{ZPL: "^FO0,0^FDA^FS", Data: "A", HasData: true},
-				{ZPL: "^FO0,20^FDB^FS", Data: "B", HasData: true},
+				{ZPL: "^FO0,0^FDA^FS", Data: "A", HasData: true, CharacterSet: 28},
+				{ZPL: "^FO0,20^FDB^FS", Data: "B", HasData: true, CharacterSet: 28},
 			},
 		},
 		{
 			name: "RFID write",
 			src:  "^XA^RFW,H^FD1234^FS^FO20,20^FD5678^FS^XZ",
 			want: []Field{
-				{ZPL: "^RFW,H^FD1234^FS", Data: "1234", HasData: true},
-				{ZPL: "^FO20,20^FD5678^FS", Data: "5678", HasData: true},
+				{ZPL: "^RFW,H^FD1234^FS", Data: "1234", HasData: true, CharacterSet: 28},
+				{ZPL: "^FO20,20^FD5678^FS", Data: "5678", HasData: true, CharacterSet: 28},
 			},
 		},
 		{
@@ -77,41 +78,41 @@ func TestFields(t *testing.T) {
 			src:  "^XA^ILR:FORM.GRF^FS^FO10,10^FDName^FS^XZ",
 			want: []Field{
 				{ZPL: "^ILR:FORM.GRF^FS"},
-				{ZPL: "^FO10,10^FDName^FS", Data: "Name", HasData: true},
+				{ZPL: "^FO10,10^FDName^FS", Data: "Name", HasData: true, CharacterSet: 28},
 			},
 		},
 		{
 			name: "state inside a field",
 			src:  "^XA^FO0,0^BY3^BCN,80^FD1^FS^XZ",
-			want: []Field{{ZPL: "^FO0,0^BY3^BCN,80^FD1^FS", Data: "1", HasData: true}},
+			want: []Field{{ZPL: "^FO0,0^BY3^BCN,80^FD1^FS", Data: "1", HasData: true, CharacterSet: 28}},
 		},
 		{
 			name: "missing separator",
 			src:  "^XA^FO0,0^FDopen^XZ",
-			want: []Field{{ZPL: "^FO0,0^FDopen", Data: "open", HasData: true}},
+			want: []Field{{ZPL: "^FO0,0^FDopen", Data: "open", HasData: true, CharacterSet: 28}},
 		},
 		{
 			name: "one line break belongs to the field",
 			src:  "^XA\r\n^FO0,0^FDA^FS\r\n\r\n  ^FO0,20^FDB^FS\n^XZ\r\n",
 			want: []Field{
-				{ZPL: "^FO0,0^FDA^FS\r\n", Data: "A", HasData: true},
-				{ZPL: "^FO0,20^FDB^FS\n", Data: "B", HasData: true},
+				{ZPL: "^FO0,0^FDA^FS\r\n", Data: "A", HasData: true, CharacterSet: 28},
+				{ZPL: "^FO0,20^FDB^FS\n", Data: "B", HasData: true, CharacterSet: 28},
 			},
 		},
 		{
 			name: "spaces before the line break belong to the field",
 			src:  "^XA^FO0,0^FDA^FS  \r\n  ^FO0,10^FDB^FS ^XZ",
 			want: []Field{
-				{ZPL: "^FO0,0^FDA^FS  \r\n", Data: "A", HasData: true},
-				{ZPL: "^FO0,10^FDB^FS", Data: "B", HasData: true},
+				{ZPL: "^FO0,0^FDA^FS  \r\n", Data: "A", HasData: true, CharacterSet: 28},
+				{ZPL: "^FO0,10^FDB^FS", Data: "B", HasData: true, CharacterSet: 28},
 			},
 		},
 		{
 			name: "text after ^FS belongs to the field",
 			src:  "^XA^FO0,0^FDA^FS // name\n  ^FO0,10^FDB^FS^XZ",
 			want: []Field{
-				{ZPL: "^FO0,0^FDA^FS // name\n", Data: "A", HasData: true},
-				{ZPL: "^FO0,10^FDB^FS", Data: "B", HasData: true},
+				{ZPL: "^FO0,0^FDA^FS // name\n", Data: "A", HasData: true, CharacterSet: 28},
+				{ZPL: "^FO0,10^FDB^FS", Data: "B", HasData: true, CharacterSet: 28},
 			},
 		},
 		{
@@ -119,7 +120,7 @@ func TestFields(t *testing.T) {
 			src:  "^XA^FO0,0^GFB,4,4,1,^XZ~^FS^FO0,20^FDName^FS^XZ",
 			want: []Field{
 				{ZPL: "^FO0,0^GFB,4,4,1,^XZ~^FS"},
-				{ZPL: "^FO0,20^FDName^FS", Data: "Name", HasData: true},
+				{ZPL: "^FO0,20^FDName^FS", Data: "Name", HasData: true, CharacterSet: 28},
 			},
 		},
 		{
@@ -127,44 +128,44 @@ func TestFields(t *testing.T) {
 			src:  "^XA^FO0,0^GFC,4,8,1,^XZ~^FS^FO0,20^FDName^FS^XZ",
 			want: []Field{
 				{ZPL: "^FO0,0^GFC,4,8,1,^XZ~^FS"},
-				{ZPL: "^FO0,20^FDName^FS", Data: "Name", HasData: true},
+				{ZPL: "^FO0,20^FDName^FS", Data: "Name", HasData: true, CharacterSet: 28},
 			},
 		},
 		{
 			name: "several origins",
 			src:  "^XA^FM10,10,10,200^B7N,5^FDABC^FS^XZ",
-			want: []Field{{ZPL: "^FM10,10,10,200^B7N,5^FDABC^FS", Data: "ABC", HasData: true}},
+			want: []Field{{ZPL: "^FM10,10,10,200^B7N,5^FDABC^FS", Data: "ABC", HasData: true, CharacterSet: 28}},
 		},
 		{
 			name: "no origin of its own",
 			src:  "^XA^FO10,10^FDA^FS^FDB^FS^XZ",
 			want: []Field{
-				{ZPL: "^FO10,10^FDA^FS", Data: "A", HasData: true},
-				{ZPL: "^FDB^FS", Data: "B", HasData: true},
+				{ZPL: "^FO10,10^FDA^FS", Data: "A", HasData: true, CharacterSet: 28},
+				{ZPL: "^FDB^FS", Data: "B", HasData: true, CharacterSet: 28},
 			},
 		},
 		{
 			name: "caret changed",
 			src:  "^XA^CC!!FO10,20!FDa^b!FS!XZ",
-			want: []Field{{ZPL: "!FO10,20!FDa^b!FS", Data: "a^b", HasData: true}},
+			want: []Field{{ZPL: "!FO10,20!FDa^b!FS", Data: "a^b", HasData: true, CharacterSet: 28}},
 		},
 		{
 			name: "tilde changed",
 			src:  "^XA^CT+^FO0,0^FDa~b^FS+HI^FO0,20^FDc^FS^XZ",
 			want: []Field{
-				{ZPL: "^FO0,0^FDa~b^FS", Data: "a~b", HasData: true},
-				{ZPL: "^FO0,20^FDc^FS", Data: "c", HasData: true},
+				{ZPL: "^FO0,0^FDa~b^FS", Data: "a~b", HasData: true, CharacterSet: 28},
+				{ZPL: "^FO0,20^FDc^FS", Data: "c", HasData: true, CharacterSet: 28},
 			},
 		},
 		{
 			name: "caret changed inside a field",
 			src:  "^XA^FO0,0^CC!!FDA!FS!XZ",
-			want: []Field{{ZPL: "^FO0,0^CC!!FDA!FS", Data: "A", HasData: true}},
+			want: []Field{{ZPL: "^FO0,0^CC!!FDA!FS", Data: "A", HasData: true, CharacterSet: 28}},
 		},
 		{
 			name: "hex under a changed caret",
 			src:  "^XA^CC!!FO0,0!FH!FD_21!FS!XZ",
-			want: []Field{{ZPL: "!FO0,0!FH!FD_21!FS", Data: "!", HasData: true}},
+			want: []Field{{ZPL: "!FO0,0!FH!FD_21!FS", Data: "!", HasData: true, CharacterSet: 28}},
 		},
 	}
 	for _, tt := range tests {
@@ -178,6 +179,114 @@ func TestFields(t *testing.T) {
 	if fields := NewLabel().Fields(); len(fields) != 0 {
 		t.Errorf("built label fields: %#v", fields)
 	}
+}
+
+// A label changed by a builder method writes ZPL generated from its commands.
+// That ZPL reads back to the field data the source had.
+func TestBuilderAfterParseKeepsFieldData(t *testing.T) {
+	tests := []struct {
+		src  string
+		want []string
+	}{
+		{"^XA^FO0,0^FH^FDa_5Eb^FS^XZ", []string{"a^b"}},
+		{"^XA^CC!!FO0,0!FDa^b!FS!XZ", []string{"a^b"}},
+		{"^XA^FO0,0^BD2^FH^FD002840100450000[)>_1E01_1D96_5F41_5E_04^FS^XZ", []string{"002840100450000[)>\x1e01\x1d96_41^\x04"}},
+		{"^XA^FO0,0^BD2^FH#^FD002840100450000[)>#1E01#1D96#04^FS^XZ", []string{"002840100450000[)>\x1e01\x1d96\x04"}},
+		{"^XA^FO0,0^B7N,5^FH^FD[)>_1E01_5E_04^FS^XZ", []string{"[)>\x1e01^\x04"}},
+		{"^XA^FO0,0^BQN,2,4^FH^FDMA,a_5Eb^FS^XZ", []string{"MA,a^b"}},
+		{"^XA^FO0,0^BQN,2,4^FH^FDMM,B0004ABC_5E^FS^XZ", []string{"MM,B0004ABC^"}},
+		{"^XA^FO0,0^BCN,50^FH^FD12_5E3^FS^XZ", []string{"12^3"}},
+		{"^XA^FO0,0^BXN,4,200^FH^FDa_7Eb^FS^XZ", []string{"a~b"}},
+		{"^XA^FO0,0^BON,4^FH^FDa_5Eb^FS^XZ", []string{"a^b"}},
+		{"^XA^FO0,0^FDa~b^FS^FO0,40^FD_41^FS^XZ", []string{"a~b", "_41"}},
+	}
+	fieldData := func(label *Label) []string {
+		fields := label.Fields()
+		data := make([]string, len(fields))
+		for i, field := range fields {
+			data[i] = field.Data
+		}
+		return data
+	}
+	for _, tt := range tests {
+		t.Run(tt.src, func(t *testing.T) {
+			label := mustParse(t, tt.src)
+			if got := fieldData(label); !slices.Equal(got, tt.want) {
+				t.Fatalf("the source's data\n got %q\nwant %q", got, tt.want)
+			}
+			label.SetSizeDots(400, 300)
+			generated := mustParse(t, label.ZPL())
+			if generated.Width() != 400 || generated.Height() != 300 {
+				t.Fatalf("%q is not generated from the commands: it has no size", label.ZPL())
+			}
+			if got := fieldData(generated); !slices.Equal(got, tt.want) {
+				t.Fatalf("the data of %q\n got %q\nwant %q", label.ZPL(), got, tt.want)
+			}
+		})
+	}
+}
+
+func TestFieldCharacterSet(t *testing.T) {
+	tests := []struct {
+		name string
+		src  string
+		want []int
+	}{
+		{"no ^CI", "^XA^FO0,0^FDa^FS^XZ", []int{28}},
+		{"one ^CI", "^XA^CI27^FO0,0^FDa^FS^XZ", []int{27}},
+		{"set changes between fields", "^XA^FO0,0^FDa^FS^CI13^FO0,20^FDb^FS^XZ", []int{28, 13}},
+		{"inside a field", "^XA^FO0,0^CI27^FDa^FS^FO0,20^FDb^FS^XZ", []int{27, 27}},
+		{"the toggle", "^XA^CI28^FO0,0^FDa^FS^CI0^FO0,20^FDb^FS^XZ", []int{28, 0}},
+		{"^CI with no number", "^XA^CI^FO0,0^FDa^FS^XZ", []int{0}},
+		{"between a barcode and its data", "^XA^FO0,0^BCN,50^CI27^FDa^FS^XZ", []int{27}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fields := mustParse(t, tt.src).Fields()
+			got := make([]int, len(fields))
+			for i, field := range fields {
+				if !field.HasData {
+					t.Fatalf("field %d has no data: %#v", i, field)
+				}
+				got[i] = field.CharacterSet
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Fatalf("character sets %v, want %v", got, tt.want)
+			}
+		})
+	}
+
+	t.Run("a field with no data keeps 0", func(t *testing.T) {
+		fields := mustParse(t, "^XA^CI27^FO0,0^GB10,10,2^FS^XZ").Fields()
+		if len(fields) != 1 || fields[0].HasData || fields[0].CharacterSet != 0 {
+			t.Fatalf("fields %#v", fields)
+		}
+	})
+
+	t.Run("the second label starts again", func(t *testing.T) {
+		labels := mustParseAll(t, "^XA^CI27^FO0,0^FDa^FS^XZ^XA^FO0,0^FDb^FS^XZ")
+		if len(labels) != 2 || len(labels[0].Fields()) != 1 || len(labels[1].Fields()) != 1 {
+			t.Fatalf("labels %d", len(labels))
+		}
+		if got := labels[0].Fields()[0].CharacterSet; got != 27 {
+			t.Errorf("first label set %d, want 27", got)
+		}
+		if got := labels[1].Fields()[0].CharacterSet; got != 28 {
+			t.Errorf("second label set %d, want 28", got)
+		}
+	})
+
+	t.Run("SetFieldData leaves the sets", func(t *testing.T) {
+		src := "^XA^CI28^FO0,0^FDa^FS^CI0^FO0,20^FDb^FS^XZ"
+		label := mustParse(t, src)
+		if err := label.SetFieldData(0, "z"); err != nil {
+			t.Fatal(err)
+		}
+		fields := label.Fields()
+		if len(fields) != 2 || fields[0].CharacterSet != 28 || fields[1].CharacterSet != 0 {
+			t.Fatalf("fields %#v", fields)
+		}
+	})
 }
 
 func TestSetFieldData(t *testing.T) {
@@ -491,7 +600,7 @@ func TestDeleteFieldBetweenCommentAndControlCommand(t *testing.T) {
 	if got := label.ZPL(); got != "^XA^FX heading~CC!!FO0,10!FDB!FS!XZ" {
 		t.Fatalf("ZPL %q", got)
 	}
-	want := []Field{{ZPL: "!FO0,10!FDB!FS", Data: "B", HasData: true}}
+	want := []Field{{ZPL: "!FO0,10!FDB!FS", Data: "B", HasData: true, CharacterSet: 28}}
 	if got := label.Fields(); !slices.Equal(got, want) {
 		t.Errorf("fields\n got %#v\nwant %#v", got, want)
 	}
@@ -566,11 +675,18 @@ func TestInsertField(t *testing.T) {
 			want:  "^XA^CC!!CT+!FO0,0!FDA!FS!FO8,9!GFA,2,2,1,FF+HI!FS!XZ",
 		},
 		{
-			name:  "data that holds the tilde in force",
+			name:  "data that holds ^, ~ and a control character",
+			src:   src,
+			index: 2,
+			cmds:  []Command{NewFieldOrigin(1, 2), NewFieldData("a^b~c\x1e")},
+			want:  "^XA^FO0,0^FDA^FS^FO0,10^FDB^FS^FO1,2^FH^FDa_5Eb_7Ec_1E^FS^XZ",
+		},
+		{
+			name:  "data that holds ^ and ~, prefixes changed",
 			src:   "^XA^CC!!CT+!FO0,0!FDA!FS!XZ",
 			index: 1,
-			cmds:  []Command{NewFieldOrigin(1, 2), NewFieldData("Dock + 4")},
-			want:  "^XA^CC!!CT+!FO0,0!FDA!FS!FO1,2!FDDock + 4!FS!XZ",
+			cmds:  []Command{NewFieldOrigin(1, 2), NewFieldData("a^b~c")},
+			want:  "^XA^CC!!CT+!FO0,0!FDA!FS!FO1,2!FH!FDa_5Eb_7Ec!FS!XZ",
 		},
 		{
 			name:  "block with no ^XZ after a prefix change",
@@ -641,6 +757,16 @@ func TestInsertFieldReadsBack(t *testing.T) {
 	}
 }
 
+// rawCommand is a command of the caller's own: it writes its text as it is.
+type rawCommand string
+
+func (c rawCommand) ZPL() string { return string(c) }
+
+func (c rawCommand) WriteTo(w io.Writer) (int64, error) {
+	n, err := io.WriteString(w, string(c))
+	return int64(n), err
+}
+
 func TestInsertFieldRefused(t *testing.T) {
 	src := "^XA^FO0,0^FDA^FS^XZ"
 	open := "^XA^FO0,0^FDopen^XZ"
@@ -686,7 +812,7 @@ func TestInsertFieldRefused(t *testing.T) {
 		{
 			name:    "a command that ends the block",
 			src:     src,
-			cmds:    []Command{NewFieldOrigin(0, 0), NewComment("end^XZ")},
+			cmds:    []Command{NewFieldOrigin(0, 0), rawCommand("^FXend^XZ")},
 			wantErr: "^XA or ^XZ",
 		},
 		{
@@ -700,12 +826,31 @@ func TestInsertFieldRefused(t *testing.T) {
 			name:    "data that holds the caret in force",
 			src:     "^XA^CC!!FO0,0!FDA!FS!XZ",
 			cmds:    []Command{NewFieldOrigin(0, 0), NewFieldData("Hi!")},
-			wantErr: "the caret is ! and the tilde is ~",
+			wantErr: "cannot hold !",
+		},
+		{
+			name:    "data that holds the tilde in force",
+			src:     "^XA^CC!!CT+!FO0,0!FDA!FS!XZ",
+			index:   1,
+			cmds:    []Command{NewFieldOrigin(1, 2), NewFieldData("Dock + 4")},
+			wantErr: "cannot hold +",
+		},
+		{
+			name:    "a hex escape that holds the caret in force",
+			src:     "^XA^CCAAFO0,0AFDoldAFSAXZ",
+			cmds:    []Command{NewFieldOrigin(0, 0), NewFieldData("a\nb")},
+			wantErr: "cannot hold A",
+		},
+		{
+			name:    "a hex escape that holds the tilde in force",
+			src:     "^XA^CT5^FO0,0^FDA^FS^XZ",
+			cmds:    []Command{NewFieldOrigin(0, 0), NewFieldData("a^b")},
+			wantErr: "cannot hold 5",
 		},
 		{
 			name:    "a command that changes the prefixes",
 			src:     src,
-			cmds:    []Command{NewFieldOrigin(0, 0), NewComment("x^CC!")},
+			cmds:    []Command{NewFieldOrigin(0, 0), rawCommand("^FXx^CC!")},
 			wantErr: "^CC or ^CT",
 		},
 		{
@@ -752,6 +897,8 @@ func FuzzEditFields(f *testing.F) {
 	f.Add("^XA^FX heading^FO0,0^FDA^FS~CC!!FO0,10!FDB!FS!XZ", "x", 0) // a comment before the field, a control command after it
 	f.Add("^XA^CC!!CT+!FO0,0!FDA!FS!XZ", "Dock + 4", 1)               // data that holds the tilde in force
 	f.Add("^XA^CC!!CT+!FO0,0!FDA!FS!XZ", "Dock 4!", 1)                // data that holds the caret in force
+	f.Add("^XA^FO0,0^FDA^FS^XZ", "a^b~c\x1e", 1)                      // data that a command writes as hex escapes
+	f.Add("^XA^CC!!FO0,0!FDA!FS!XZ", "a^b", 0)                        // data that holds ^ after the caret changed
 	f.Fuzz(func(t *testing.T, src, data string, index int) {
 		// Each edit starts from its own parse of the labels.
 		labels, forDelete, forInsert := mustParseAll(t, src), mustParseAll(t, src), mustParseAll(t, src)
@@ -795,28 +942,23 @@ func FuzzEditFields(f *testing.F) {
 				}
 			}
 
-			// A command is written with ^, so data that holds one is no data
-			// to insert.
-			inserted := data
-			if strings.Contains(inserted, "^") {
-				inserted = "x"
-			}
 			label = forInsert[n]
-			if err := label.InsertField(index, NewFieldOrigin(1, 2), NewFieldData(inserted)); err != nil {
+			if err := label.InsertField(index, NewFieldOrigin(1, 2), NewFieldData(data)); err != nil {
 				if label.ZPL() != part {
-					t.Fatalf("InsertField(%d, %q) on %q failed with %v and left %q", index, inserted, part, err, label.ZPL())
+					t.Fatalf("InsertField(%d, %q) on %q failed with %v and left %q", index, data, part, err, label.ZPL())
 				}
 				continue
 			}
 			after := label.Fields()
 			if len(after) != len(before)+1 || !slices.Equal(slices.Delete(slices.Clone(after), index, index+1), before) {
-				t.Fatalf("InsertField(%d, %q) on %q left %q", index, inserted, part, label.ZPL())
+				t.Fatalf("InsertField(%d, %q) on %q left %q", index, data, part, label.ZPL())
 			}
-			// The new field reads as it was written, but for its three prefixes.
+			// The new field reads as it was written, but for its prefixes. A
+			// command writes no other ^: one in its data is a hex escape.
 			field := after[index]
 			caret := field.ZPL[:1]
-			if want := caret + "FO1,2" + caret + "FD" + inserted + caret + "FS"; field.ZPL != want || field.Data != inserted {
-				t.Fatalf("InsertField(%d, %q) on %q wrote the field as %q with data %q", index, inserted, part, field.ZPL, field.Data)
+			if want := strings.ReplaceAll("^FO1,2"+NewFieldData(data).ZPL(), "^", caret); field.ZPL != want || field.Data != data {
+				t.Fatalf("InsertField(%d, %q) on %q wrote the field as %q with data %q", index, data, part, field.ZPL, field.Data)
 			}
 		}
 	})

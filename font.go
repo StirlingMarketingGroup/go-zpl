@@ -3,6 +3,9 @@ package zpl
 import (
 	"fmt"
 	"io"
+
+	"golang.org/x/text/encoding"
+	"golang.org/x/text/encoding/charmap"
 )
 
 // Font represents a ZPL font identifier.
@@ -94,9 +97,9 @@ func (f *ChangeFont) WriteTo(w io.Writer) (int64, error) {
 
 // CharacterSet represents a ^CI command for character set selection.
 //
-// The renderer reads the text of a field as code page 850 under sets 0 to
-// 13, as Windows-1252 under set 27, and as UTF-8 under every other set and
-// when the label has no ^CI. It does not convert barcode data.
+// The renderer reads the text of a field with [CharacterSetEncoding]. It
+// reads the text as UTF-8 under a set that has no encoding there, and when
+// the label has no ^CI. It does not convert barcode data.
 type CharacterSet struct {
 	CharSet int
 }
@@ -134,4 +137,26 @@ func (c *CharacterSet) ZPL() string {
 func (c *CharacterSet) WriteTo(w io.Writer) (int64, error) {
 	n, err := io.WriteString(w, c.ZPL())
 	return int64(n), err
+}
+
+// CharacterSetEncoding returns the encoding of the text in field data under
+// ^CI characterSet: code page 850 for sets 0 to 13, Windows-1252 for set 27,
+// and UTF-8 for set 28. Its decoder turns field data into text. Its encoder
+// turns text into field data, and returns an error for a character the set
+// has no byte for.
+//
+// UTF-8 is [encoding.Nop]: the data is the text, and bytes that are not UTF-8
+// pass through as they are. Every other set is an error, because this package
+// has no encoding for it. Sets 0 to 12 are code page 850 with a few
+// characters replaced, and CharacterSetEncoding does not replace them.
+func CharacterSetEncoding(characterSet int) (encoding.Encoding, error) {
+	switch {
+	case characterSet >= 0 && characterSet <= 13:
+		return charmap.CodePage850, nil
+	case characterSet == 27:
+		return charmap.Windows1252, nil
+	case characterSet == CharSetUTF8:
+		return encoding.Nop, nil
+	}
+	return nil, fmt.Errorf("zpl: no encoding for character set %d", characterSet)
 }

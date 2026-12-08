@@ -195,11 +195,54 @@ func ExampleParseAll() {
 	// 2
 }
 
-// ExampleEscapeFieldData escapes ^ and ~ so untrusted input cannot inject ZPL commands.
-func ExampleEscapeFieldData() {
-	fmt.Println(zpl.EscapeFieldData(`price^~and\more`))
+// ExampleNewFieldData shows that text in field data cannot start a command.
+func ExampleNewFieldData() {
+	fmt.Println(zpl.NewFieldData("50% off ^FS~HS").ZPL())
 	// Output:
-	// price_5E_7Eand\more
+	// ^FH^FD50% off _5EFS_7EHS^FS
+}
+
+// ExampleCharacterSetEncoding reads the text of a field under the ^CI set in
+// force, and writes new text into the field.
+func ExampleCharacterSetEncoding() {
+	label, err := zpl.Parse("^XA^CI27^FO20,20^A0N,30^FDCaf\xe9^FS^XZ")
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	field := label.Fields()[0]
+	textEncoding, err := zpl.CharacterSetEncoding(field.CharacterSet)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+
+	text, err := textEncoding.NewDecoder().String(field.Data)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Println(text)
+
+	data, err := textEncoding.NewEncoder().String("Zoë")
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	if err := label.SetFieldData(0, data); err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Printf("%q\n", label.ZPL())
+
+	// Set 27, Windows-1252, has no byte for Ł.
+	if _, err := textEncoding.NewEncoder().String("Łódź"); err != nil {
+		fmt.Printf("set %d cannot hold Łódź\n", field.CharacterSet)
+	}
+	// Output:
+	// Café
+	// "^XA^CI27^FO20,20^A0N,30^FDZo\xeb^FS^XZ"
+	// set 27 cannot hold Łódź
 }
 
 // ExampleImageConverter converts an 8×8 image into a ^GF graphic field.

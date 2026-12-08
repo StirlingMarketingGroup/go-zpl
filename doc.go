@@ -50,6 +50,20 @@
 // commands generate holds only the commands the parser knows: one it leaves
 // out, such as ^B3 or ^FN, is gone.
 //
+// The data of a text field is bytes in the character set that the label's
+// ^CI selects. [Field.CharacterSet] is the set in force at a field, and
+// [CharacterSetEncoding] gives the encoding that turns the data into text
+// and text into data. Its encoder returns an error for a character the set
+// has no byte for. The data of a barcode field is what the barcode takes:
+// the renderer does not convert it.
+//
+//	textEncoding, err := zpl.CharacterSetEncoding(field.CharacterSet)
+//	if err != nil {
+//		return err // the package has no encoding for the set
+//	}
+//	text, err := textEncoding.NewDecoder().String(field.Data)
+//	data, err := textEncoding.NewEncoder().String("Zoë")
+//
 // # Rendering
 //
 // The [github.com/StirlingMarketingGroup/go-zpl/render] package draws a
@@ -105,13 +119,24 @@
 //
 // # Security
 //
-// A ^ in field data starts a ZPL command, so text from a user can add
-// commands to a label. [EscapeFieldData] replaces each ^, and each ~ as well:
+// Text from a user cannot add a command to a built label when it goes in
+// field data or in a comment. [FieldData] and the barcode commands write a ^,
+// a ~ and a control character in their data as ^FH hex escapes, and a
+// [Comment] writes a space for a ^ and a ~:
 //
-//	label.TextField(x, y, zpl.Font0, 30, 30, zpl.EscapeFieldData(userInput))
+//	label.TextField(x, y, zpl.Font0, 30, 30, userInput)
 //
-// The replacements, _5E and _7E, print as written unless the field has a ^FH
-// command. See [EscapeFieldData].
+// In a parsed label, [Label.InsertField] writes the field data of its
+// commands the same way. [Label.SetFieldData] writes the escapes only in a
+// field that has a ^FH. In a field with none it returns an error for the
+// caret, and writes a ~ and a control character as they are. For text from a
+// user, write a ^FH before the ^FD of the field in the ZPL. Or put a new
+// field in its place: insert it with [Label.InsertField], and when that
+// succeeds, delete the old one with [Label.DeleteField].
+//
+// A command writes its other values as they are given, such as the font of a
+// [ScalableFont] and the data of a [GraphicField]. Do not put text from a
+// user there.
 //
 // ZPL also sets the size of its label, with ^PW and ^LL, and a render makes
 // an image of that size. The render package returns an error for an image of

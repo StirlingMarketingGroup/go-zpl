@@ -13,8 +13,14 @@ import (
 	zpl "github.com/StirlingMarketingGroup/go-zpl"
 )
 
-// maxicodeDecoderPath returns the path to the Rust maxicode-decode binary,
-// building it if necessary. Skips the test if cargo is not available.
+// maxicodeDecoderPath builds the Rust maxicode-decode binary and returns its
+// path. Skips the test if cargo is not available.
+//
+// It runs cargo every time, because a binary left by an earlier run may be
+// older than the tool's source or lock file. Cargo rebuilds only what
+// changed. With --locked the build fails when Cargo.lock does not match
+// Cargo.toml, and with --target-dir the binary lands where this function
+// looks, whatever CARGO_TARGET_DIR says.
 func maxicodeDecoderPath(t *testing.T) string {
 	t.Helper()
 
@@ -28,14 +34,11 @@ func maxicodeDecoderPath(t *testing.T) string {
 		bin += ".exe"
 	}
 
-	if _, err := os.Stat(bin); err != nil {
-		t.Logf("Building maxicode-decode...")
-		cmd := exec.Command("cargo", "build", "--release")
-		cmd.Dir = dir
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("cargo build maxicode-decode: %v\n%s", err, out)
-		}
+	cmd := exec.Command("cargo", "build", "--release", "--locked", "--target-dir", "target")
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("cargo build maxicode-decode: %v\n%s", err, out)
 	}
 
 	return bin

@@ -1,0 +1,12 @@
+# cargo audit reads this file when it runs in rust/maxicode-decode.
+
+[advisories]
+ignore = [
+    # chrono is unmaintained. rxing 0.9 uses it for the time stamp of every
+    # result, and no feature turns it off. No advisory names a vulnerability
+    # in the locked version of chrono. This tool runs only in the tests, on
+    # images the tests draw, and is never shipped. rxing 0.10, not yet
+    # published, makes chrono optional: delete this entry when the tool moves
+    # to it.
+    "RUSTSEC-2026-0543",
+]

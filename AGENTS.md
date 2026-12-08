@@ -171,7 +171,7 @@ go-zpl/
 │   └── barcode.go, qrcode.go, datamatrix.go, pdf417.go, maxicode.go, aztec.go
 ├── internal/           # DataMatrix, PDF417 and MaxiCode encoders, what the zplrender command and the C library do, and the patch coverage check
 ├── cmd/                # zplrender, zplprint, libzpl (the C library)
-├── rust/               # zpl-rs, the Rust crate over libzpl
+├── rust/               # zpl-rs, the Rust crate over libzpl, and maxicode-decode, the reader the MaxiCode tests run (never shipped)
 ├── site/               # the demo site (WebAssembly)
 ├── testdata/           # label fixtures, visual baselines, scans
 ├── examples/           # usage examples

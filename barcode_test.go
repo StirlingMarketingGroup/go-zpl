@@ -84,6 +84,32 @@ func TestBarcodeQRWithOptions(t *testing.T) {
 	}
 }
 
+// The data input switch of a QR code is read from the field data and written
+// back with it.
+func TestBarcodeQRDataInput(t *testing.T) {
+	tests := []struct {
+		fieldData   string
+		manualInput bool
+		data        string
+	}{
+		{"MA,AC-42", false, "AC-42"},
+		{"QM,AAC-42", true, "AAC-42"},
+		{"MM,B0004ABCD", true, "B0004ABCD"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.fieldData, func(t *testing.T) {
+			label := mustParse(t, "^XA^FO0,0^BQN,2,5^FD"+tt.fieldData+"^FS^XZ")
+			qr, ok := label.Commands()[1].(*BarcodeQR)
+			if !ok || qr.ManualInput != tt.manualInput || qr.Data != tt.data {
+				t.Fatalf("parsed %#v, want manual input %t and data %q", label.Commands()[1], tt.manualInput, tt.data)
+			}
+			if got, want := qr.ZPL(), "^BQN,2,5^FD"+tt.fieldData+"^FS"; got != want {
+				t.Errorf("ZPL() = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 func TestBarcodeDataMatrix(t *testing.T) {
 	bc := NewBarcodeDataMatrix("TEST123", 4)
 	zpl := bc.ZPL()
@@ -166,5 +192,41 @@ func TestBarcodeDefault(t *testing.T) {
 
 	if zpl != "^BY2,3.0,100" {
 		t.Errorf("expected ^BY2,3.0,100, got: %s", zpl)
+	}
+}
+
+func TestFieldDataOfEveryCommand(t *testing.T) {
+	const data = "a^b~c_d\x1e"
+	const escaped = "^FH^FDa_5Eb_7Ec_5Fd_1E^FS"
+	tests := []struct {
+		name string
+		cmd  Command
+		want string
+		data string
+	}{
+		{"Code 128", NewBarcodeCode128(data, 50), "^BCN,50,Y,N,N,N" + escaped, data},
+		{"Code 39", NewBarcodeCode39(data, 50), "^B3N,N,50,Y,N" + escaped, data},
+		{"QR", NewBarcodeQR(data, 5), "^BQN,2,5^FH^FDMA,a_5Eb_7Ec_5Fd_1E^FS", "MA," + data},
+		{"DataMatrix", NewBarcodeDataMatrix(data, 4), "^BXN,4,200,0,0,6,~,1" + escaped, data},
+		{"PDF417", NewBarcodePDF417(data, 5), "^B7N,5,0,0,0,N" + escaped, data},
+		{"Aztec", NewBarcodeAztec(data, 4), "^BON,4,N,0,N,1," + escaped, data},
+		{"EAN-13", NewBarcodeEAN13(data, 50), "^BEN,50,Y,N" + escaped, data},
+		{"UPC-A", NewBarcodeUPCA(data, 50), "^BUN,50,Y,N,Y" + escaped, data},
+		{"Interleaved 2 of 5", NewBarcodeInterleaved2of5(data, 50), "^B2N,50,Y,N,N" + escaped, data},
+		{"MaxiCode", NewBarcodeMaxiCode(data, MaxiCodeMode2), "^BD2,1,1" + escaped, data},
+		{"MaxiCode, HexIndicator set", NewBarcodeMaxiCode(data, MaxiCodeMode2).WithHexIndicator('#'), "^BD2,1,1" + escaped, data},
+		{"symbol", NewGraphicSymbol('^', 10, 10), "^GSN,10,10^FH^FD_5E^FS", "^"},
+		{"field data", NewFieldData(data), escaped, data},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.cmd.ZPL(); got != tt.want {
+				t.Fatalf("ZPL() = %q, want %q", got, tt.want)
+			}
+			fields := mustParse(t, NewLabel().Add(NewFieldOrigin(0, 0)).Add(tt.cmd).ZPL()).Fields()
+			if len(fields) != 1 || fields[0].Data != tt.data {
+				t.Fatalf("fields %#v, want data %q", fields, tt.data)
+			}
+		})
 	}
 }

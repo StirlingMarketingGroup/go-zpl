@@ -18,7 +18,8 @@ import (
 //
 // ^CC and ^CT change the characters a command starts with. Parse reads every
 // command after them with the new ones. Text generated from a label's
-// commands is always written with ^ and ~.
+// commands is always written with ^ and ~, and field data that holds one of
+// them is written as ^FH hex escapes.
 //
 // A parsed label writes its source back: ZPL returns the text the label was
 // parsed from, and SetFieldData, DeleteField and InsertField change that
@@ -288,6 +289,7 @@ type sourceField struct {
 	hasData            bool // the field has a ^FD or ^FV command
 	closed             bool // the field ends with ^FS
 	hexIndicator       byte // the ^FH indicator the data is read with; 0 when it has none
+	characterSet       int  // the ^CI set in force where the data is read; set only when hasData
 
 	prefixes     commandPrefixes // the prefixes in force at start
 	dataPrefixes commandPrefixes // the prefixes the ^FD or ^FV was read with; set only when hasData
@@ -299,13 +301,17 @@ type sourceField struct {
 //
 // A field opens at its first field command and closes at ^FS. The other
 // commands open no field, so the ones written between two fields belong to
-// neither.
+// neither. A block starts at set 28, UTF-8, as the renderer does.
 func sourceFields(commands []sourceCommand, blockEnd int) []sourceField {
 	var fields []sourceField
 	var field sourceField
 	open := false
+	characterSet := CharSetUTF8
 
 	for _, cmd := range commands {
+		if cmd.code == "CI" {
+			characterSet = characterSetParam(cmd.text)
+		}
 		if !open {
 			if !isFieldCommand(cmd.code) {
 				continue
@@ -322,6 +328,7 @@ func sourceFields(commands []sourceCommand, blockEnd int) []sourceField {
 			field.dataEnd = cmd.end
 			field.hexIndicator = cmd.hexIndicator
 			field.dataPrefixes = cmd.prefixes
+			field.characterSet = characterSet
 		case "FS":
 			// Text after ^FS was read as part of it, so the field takes it up
 			// to its last byte that is not white space: left behind, the
@@ -726,28 +733,27 @@ func (p *parser) parseBarcodeDefault(cmd sourceCommand) {
 }
 
 // readBarcodeFieldData takes the data of the barcode command just read: the
-// next ^FD or ^FV of its field, hex-decoded when a ^FH comes before it. It
-// also returns that ^FH's indicator. A command on the way, such as ^BY, ^FR
-// or a comment, takes effect before the barcode. Another barcode or a
-// graphic, which draws for itself, or the end of the field, ends the search
-// and is left for the main loop.
-func (p *parser) readBarcodeFieldData() (data string, hexIndicator byte, ok bool) {
+// next ^FD or ^FV of its field, hex-decoded when a ^FH comes before it. A
+// command on the way, such as ^BY, ^FR or a comment, takes effect before the
+// barcode. Another barcode or a graphic, which draws for itself, or the end
+// of the field, ends the search and is left for the main loop.
+func (p *parser) readBarcodeFieldData() (data string, ok bool) {
 	for p.next < len(p.commands) {
 		cmd := p.commands[p.next]
 
 		switch {
 		case cmd.code == "FD", cmd.code == "FV":
 			p.next++
-			return fieldData(cmd), cmd.hexIndicator, true
+			return fieldData(cmd), true
 		// The end of the field, another barcode (^BY is none) or a graphic.
 		case cmd.code == "FS", cmd.code == "XA", cmd.code == "XZ",
 			isFieldCommand(cmd.code) && (cmd.code[0] == 'B' || cmd.code[0] == 'G'):
-			return "", 0, false
+			return "", false
 		}
 		p.next++
 		p.parseCommand(cmd)
 	}
-	return "", 0, false
+	return "", false
 }
 
 func (p *parser) parseBarcodeCode128(cmd sourceCommand) {
@@ -768,7 +774,7 @@ func (p *parser) parseBarcodeCode128(cmd sourceCommand) {
 	// The data is the next ^FD or ^FV of the field. When another barcode or a
 	// graphic comes first, the barcode has no data here, and the renderer
 	// gives it the ^FD that is left in the field, if there is one.
-	data, _, _ := p.readBarcodeFieldData()
+	data, _ := p.readBarcodeFieldData()
 
 	bc := NewBarcodeCode128(data, height).
 		WithOrientation(orient).
@@ -796,8 +802,9 @@ func (p *parser) parseBarcodeQR(cmd sourceCommand) {
 	errorCorrection := QRCodeECMedium
 
 	var data string
+	var manualInput bool
 
-	if fieldData, _, ok := p.readBarcodeFieldData(); ok {
+	if fieldData, ok := p.readBarcodeFieldData(); ok {
 		// Parse the QR data format: [error_correction][mode],[data]
 		// e.g., "MA,HelloWorld" or "HA,https://example.com"
 		if len(fieldData) >= 3 && fieldData[2] == ',' {
@@ -812,7 +819,8 @@ func (p *parser) parseBarcodeQR(cmd sourceCommand) {
 			case 'L':
 				errorCorrection = QRCodeECLow
 			}
-			// Second char is mode (A=auto, M=manual) - we ignore this
+			// Second char is the data input: A is automatic, M is manual
+			manualInput = fieldData[1] == 'M'
 			// Data starts after the comma
 			data = fieldData[3:]
 		} else {
@@ -825,6 +833,7 @@ func (p *parser) parseBarcodeQR(cmd sourceCommand) {
 		WithOrientation(orient).
 		WithModel(model).
 		WithErrorCorrection(errorCorrection)
+	bc.ManualInput = manualInput
 
 	p.label.Add(bc)
 }
@@ -851,7 +860,7 @@ func (p *parser) parseBarcodeDataMatrix(cmd sourceCommand) {
 	}
 	aspectRatio := parseInt(getParam(params, 7), 1) // Square
 
-	data, _, _ := p.readBarcodeFieldData()
+	data, _ := p.readBarcodeFieldData()
 
 	bc := NewBarcodeDataMatrix(data, height).
 		WithOrientation(orient).
@@ -883,7 +892,7 @@ func (p *parser) parseBarcodePDF417(cmd sourceCommand) {
 	rows := parseInt(getParam(params, 4), 0)          // Auto
 	truncate := getParam(params, 5) == "Y"
 
-	data, _, _ := p.readBarcodeFieldData()
+	data, _ := p.readBarcodeFieldData()
 
 	bc := NewBarcodePDF417(data, height).
 		WithOrientation(orient).
@@ -917,7 +926,7 @@ func (p *parser) parseBarcodeAztec(cmd sourceCommand) {
 	symbolCount := parseInt(getParam(params, 5), 1)     // Structured append count
 	symbolID := getParam(params, 6)                     // Structured append ID
 
-	data, _, _ := p.readBarcodeFieldData()
+	data, _ := p.readBarcodeFieldData()
 
 	bc := NewBarcodeAztec(data, magnification).
 		WithOrientation(orient).
@@ -938,7 +947,7 @@ func (p *parser) parseMaxiCode(cmd sourceCommand) {
 	symbolNumber := parseInt(getParam(params, 1), 1)
 	symbolCount := parseInt(getParam(params, 2), 1)
 
-	data, hexIndicator, ok := p.readBarcodeFieldData()
+	data, ok := p.readBarcodeFieldData()
 	if !ok {
 		// A MaxiCode with no field data is not added
 		return
@@ -946,9 +955,6 @@ func (p *parser) parseMaxiCode(cmd sourceCommand) {
 
 	mc := NewBarcodeMaxiCode(data, mode).
 		WithStructuredAppend(symbolNumber, symbolCount)
-	if hexIndicator != 0 {
-		mc.WithHexIndicator(rune(hexIndicator))
-	}
 	p.label.Add(mc)
 }
 
@@ -973,6 +979,31 @@ func decodeHexEscapes(data string, indicator byte) string {
 		i++
 	}
 	return result.String()
+}
+
+// encodeHexEscapes is the reverse of decodeHexEscapes: it returns data as it
+// is written under a ^FH with the given indicator. Each byte that
+// needsHexEscape names, and the indicator itself, becomes the indicator and
+// two hex digits.
+func encodeHexEscapes(data string, indicator byte, prefixes commandPrefixes) string {
+	var escaped strings.Builder
+	for i := 0; i < len(data); i++ {
+		if needsHexEscape(data[i], prefixes) || data[i] == indicator {
+			escaped.WriteByte(indicator)
+			escaped.WriteByte(hexDigits[data[i]>>4])
+			escaped.WriteByte(hexDigits[data[i]&0x0F])
+			continue
+		}
+		escaped.WriteByte(data[i])
+	}
+	return escaped.String()
+}
+
+// needsHexEscape reports whether field data cannot hold b as it is: b is a
+// control character, or the caret or the tilde in force. Zebra's guide allows
+// field data "any printable character except those used as command prefixes".
+func needsHexEscape(b byte, prefixes commandPrefixes) bool {
+	return b < 0x20 || b == 0x7f || b == prefixes.caret || b == prefixes.tilde
 }
 
 func (p *parser) parseGraphicBox(cmd sourceCommand) {
@@ -1298,14 +1329,18 @@ func (p *parser) parseLabelHome(cmd sourceCommand) {
 }
 
 func (p *parser) parseCharacterSet(cmd sourceCommand) {
-	params := splitParams(cmd.text)
-	charSet := parseInt(getParam(params, 0), 0)
-	p.label.Add(NewCharacterSet(charSet))
+	p.label.Add(NewCharacterSet(characterSetParam(cmd.text)))
+}
+
+// characterSetParam returns the set a ^CI command selects: its first
+// parameter, or 0 when it has none.
+func characterSetParam(text string) int {
+	return parseInt(getParam(splitParams(text), 0), 0)
 }
 
 func (p *parser) parseComment(cmd sourceCommand) {
-	if cmd.text != "" {
-		p.label.Add(NewComment(cmd.text))
+	if text := strings.TrimSpace(cmd.text); text != "" {
+		p.label.Add(NewComment(text))
 	}
 }
 

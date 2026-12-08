@@ -731,6 +731,31 @@ func checkRoundTrip(t *testing.T, src string) {
 	}
 }
 
+func TestCommentReadsBack(t *testing.T) {
+	label := mustParse(t, "^XA^FX note\n^FO0,0^FDx^FS^XZ")
+	comment, ok := label.Commands()[0].(*Comment)
+	if !ok || comment.Text != "note" {
+		t.Fatalf("first command %#v", label.Commands()[0])
+	}
+
+	label = mustParse(t, "^XA^CC!!FX a^b!FO0,0!FDx!FS!XZ")
+	label.Add(NewComment("c"))
+	again := mustParse(t, label.ZPL())
+	var texts []string
+	for _, cmd := range again.Commands() {
+		if c, ok := cmd.(*Comment); ok {
+			texts = append(texts, c.Text)
+		}
+	}
+	if !slices.Equal(texts, []string{"a b", "c"}) {
+		t.Fatalf("comments %q", texts)
+	}
+	fields := again.Fields()
+	if len(fields) != 1 || fields[0].Data != "x" {
+		t.Fatalf("fields %#v", fields)
+	}
+}
+
 func mustParse(t *testing.T, src string) *Label {
 	t.Helper()
 	label, err := Parse(src)

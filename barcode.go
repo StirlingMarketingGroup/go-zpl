@@ -121,8 +121,8 @@ func (b *BarcodeCode128) ZPL() string {
 	if b.CheckDigit {
 		checkDigit = 'Y'
 	}
-	return fmt.Sprintf("^BC%c,%d,%c,%c,%c,%c^FD%s^FS",
-		b.Orientation, b.Height, printInterp, interpAbove, checkDigit, b.Mode, b.Data)
+	return fmt.Sprintf("^BC%c,%d,%c,%c,%c,%c",
+		b.Orientation, b.Height, printInterp, interpAbove, checkDigit, b.Mode) + fieldDataZPL(b.Data)
 }
 
 // WriteTo writes the ZPL to the writer.
@@ -187,8 +187,8 @@ func (b *BarcodeCode39) ZPL() string {
 	if b.InterpretationAbove {
 		interpAbove = 'Y'
 	}
-	return fmt.Sprintf("^B3%c,%c,%d,%c,%c^FD%s^FS",
-		b.Orientation, checkDigit, b.Height, printInterp, interpAbove, b.Data)
+	return fmt.Sprintf("^B3%c,%c,%d,%c,%c",
+		b.Orientation, checkDigit, b.Height, printInterp, interpAbove) + fieldDataZPL(b.Data)
 }
 
 // WriteTo writes the ZPL to the writer.
@@ -225,6 +225,12 @@ type BarcodeQR struct {
 	ErrorCorrection     QRCodeErrorCorrection
 	MaskValue           int // 0-7, default 7; neither the ZPL method nor the renderer uses it
 	Data                string
+	// ManualInput is the data input switch that the ZPL method writes before
+	// Data: M, manual input, when it is true, and A, automatic input, when it
+	// is false. With manual input, Data starts with its character mode: N, A,
+	// K, or B and four digits. The renderer does not read ManualInput: it
+	// draws Data as it is (issue 80).
+	ManualInput bool
 }
 
 // NewBarcodeQR creates a model 2 QR code with medium error correction.
@@ -260,10 +266,14 @@ func (b *BarcodeQR) WithErrorCorrection(ec QRCodeErrorCorrection) *BarcodeQR {
 
 // ZPL returns the ZPL representation.
 func (b *BarcodeQR) ZPL() string {
+	dataInput := 'A'
+	if b.ManualInput {
+		dataInput = 'M'
+	}
 	// ^BQo,m,s - o=orientation, m=model, s=magnification
-	// ^FDerror_correction,data
-	return fmt.Sprintf("^BQ%c,%d,%d^FD%cA,%s^FS",
-		b.Orientation, b.Model, b.MagnificationFactor, b.ErrorCorrection, b.Data)
+	// ^FD error correction, data input, a comma, data
+	return fmt.Sprintf("^BQ%c,%d,%d",
+		b.Orientation, b.Model, b.MagnificationFactor) + fieldDataZPL(fmt.Sprintf("%c%c,%s", b.ErrorCorrection, dataInput, b.Data))
 }
 
 // WriteTo writes the ZPL to the writer.
@@ -327,9 +337,9 @@ func (b *BarcodeDataMatrix) WithRectangular() *BarcodeDataMatrix {
 
 // ZPL returns the ZPL representation.
 func (b *BarcodeDataMatrix) ZPL() string {
-	return fmt.Sprintf("^BX%c,%d,%d,%d,%d,%d,%c,%d^FD%s^FS",
+	return fmt.Sprintf("^BX%c,%d,%d,%d,%d,%d,%c,%d",
 		b.Orientation, b.Height, b.QualityLevel, b.Columns, b.Rows,
-		b.FormatID, b.EscapeChar, b.AspectRatio, b.Data)
+		b.FormatID, b.EscapeChar, b.AspectRatio) + fieldDataZPL(b.Data)
 }
 
 // WriteTo writes the ZPL to the writer.
@@ -398,8 +408,8 @@ func (b *BarcodePDF417) ZPL() string {
 	if b.Truncate {
 		truncate = 'Y'
 	}
-	return fmt.Sprintf("^B7%c,%d,%d,%d,%d,%c^FD%s^FS",
-		b.Orientation, b.Height, b.SecurityLevel, b.DataColumns, b.Rows, truncate, b.Data)
+	return fmt.Sprintf("^B7%c,%d,%d,%d,%d,%c",
+		b.Orientation, b.Height, b.SecurityLevel, b.DataColumns, b.Rows, truncate) + fieldDataZPL(b.Data)
 }
 
 // WriteTo writes the ZPL to the writer.
@@ -470,8 +480,8 @@ func (b *BarcodeAztec) ZPL() string {
 	if b.MenuSymbol {
 		menu = 'Y'
 	}
-	return fmt.Sprintf("^BO%c,%d,%c,%d,%c,%d,%s^FD%s^FS",
-		b.Orientation, b.Magnification, ecic, b.ErrorCorrection, menu, b.SymbolCount, b.SymbolID, b.Data)
+	return fmt.Sprintf("^BO%c,%d,%c,%d,%c,%d,%s",
+		b.Orientation, b.Magnification, ecic, b.ErrorCorrection, menu, b.SymbolCount, b.SymbolID) + fieldDataZPL(b.Data)
 }
 
 // WriteTo writes the ZPL to the writer.
@@ -524,8 +534,8 @@ func (b *BarcodeEAN13) ZPL() string {
 	if b.InterpretationAbove {
 		interpAbove = 'Y'
 	}
-	return fmt.Sprintf("^BE%c,%d,%c,%c^FD%s^FS",
-		b.Orientation, b.Height, printInterp, interpAbove, b.Data)
+	return fmt.Sprintf("^BE%c,%d,%c,%c",
+		b.Orientation, b.Height, printInterp, interpAbove) + fieldDataZPL(b.Data)
 }
 
 // WriteTo writes the ZPL to the writer.
@@ -590,8 +600,8 @@ func (b *BarcodeUPCA) ZPL() string {
 	if !b.CheckDigit {
 		checkDigit = 'N'
 	}
-	return fmt.Sprintf("^BU%c,%d,%c,%c,%c^FD%s^FS",
-		b.Orientation, b.Height, printInterp, interpAbove, checkDigit, b.Data)
+	return fmt.Sprintf("^BU%c,%d,%c,%c,%c",
+		b.Orientation, b.Height, printInterp, interpAbove, checkDigit) + fieldDataZPL(b.Data)
 }
 
 // WriteTo writes the ZPL to the writer.
@@ -656,8 +666,8 @@ func (b *BarcodeInterleaved2of5) ZPL() string {
 	if b.InterpretationAbove {
 		interpAbove = 'Y'
 	}
-	return fmt.Sprintf("^B2%c,%d,%c,%c,%c^FD%s^FS",
-		b.Orientation, b.Height, printInterp, interpAbove, checkDigit, b.Data)
+	return fmt.Sprintf("^B2%c,%d,%c,%c,%c",
+		b.Orientation, b.Height, printInterp, interpAbove, checkDigit) + fieldDataZPL(b.Data)
 }
 
 // WriteTo writes the ZPL to the writer.
@@ -685,7 +695,11 @@ type BarcodeMaxiCode struct {
 	SymbolNumber int // Symbol number for structured append (1-8)
 	SymbolCount  int // Total symbols in structured append (1-8)
 	Data         string
-	HexIndicator rune // Character used to indicate hex values in data (e.g., '_')
+	// HexIndicator has no effect.
+	//
+	// Deprecated: the ZPL method ignores HexIndicator. It writes the hex
+	// escapes that Data needs itself, so Data holds none.
+	HexIndicator rune
 }
 
 // NewBarcodeMaxiCode creates a new MaxiCode barcode command.
@@ -710,7 +724,10 @@ func (b *BarcodeMaxiCode) WithStructuredAppend(symbolNumber, symbolCount int) *B
 	return b
 }
 
-// WithHexIndicator sets the hex escape character used in the data.
+// WithHexIndicator sets HexIndicator.
+//
+// Deprecated: the ZPL method ignores HexIndicator. Pass the data with no hex
+// escapes in it: the ZPL method writes them itself.
 func (b *BarcodeMaxiCode) WithHexIndicator(indicator rune) *BarcodeMaxiCode {
 	b.HexIndicator = indicator
 	return b
@@ -718,12 +735,7 @@ func (b *BarcodeMaxiCode) WithHexIndicator(indicator rune) *BarcodeMaxiCode {
 
 // ZPL returns the ZPL representation.
 func (b *BarcodeMaxiCode) ZPL() string {
-	// Correct order: ^BD (barcode def) then ^FH (hex indicator) then ^FD (field data)
-	zpl := fmt.Sprintf("^BD%d,%d,%d", b.Mode, b.SymbolNumber, b.SymbolCount)
-	if b.HexIndicator != 0 {
-		zpl += fmt.Sprintf("^FH%c", b.HexIndicator)
-	}
-	return zpl + fmt.Sprintf("^FD%s^FS", b.Data)
+	return fmt.Sprintf("^BD%d,%d,%d", b.Mode, b.SymbolNumber, b.SymbolCount) + fieldDataZPL(b.Data)
 }
 
 // WriteTo writes the ZPL to the writer.

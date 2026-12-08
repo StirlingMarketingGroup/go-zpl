@@ -51,6 +51,8 @@
 //   - A Code 128 barcode (^BC) is always drawn upright, and ^FW turns no
 //     barcode (issue 72).
 //   - Code 128 modes U and D are drawn as mode N (issue 68).
+//   - A QR code (^BQ) with manual data input or mixed mode is drawn with its
+//     switch characters as data (issue 80).
 //   - A compressed binary graphic (^GFC) is not drawn (issue 64). Neither is
 //     a graphic recalled with ^XG or ^IM (issue 48).
 //   - A Z64 graphic in a built label is read as hex and drawn wrongly. In a
@@ -68,6 +70,10 @@
 //     (issue 69).
 //   - ^CD is not read: a label that changes the parameter delimiter is drawn
 //     wrongly (issue 63).
+//   - Text is read as code page 850 under ^CI0 to ^CI13, as Windows-1252
+//     under ^CI27 and as UTF-8 under every other set. The replaced
+//     characters of sets 0 to 12, the other code pages, and a ^CI set before
+//     the label are not read (issue 79).
 //   - ^POI does not turn the image: the label is drawn the right way up.
 //
 // The issues are at https://github.com/StirlingMarketingGroup/go-zpl/issues.
@@ -84,7 +90,6 @@ import (
 	"strings"
 
 	"golang.org/x/image/font"
-	"golang.org/x/text/encoding/charmap"
 
 	zpl "github.com/StirlingMarketingGroup/go-zpl"
 )
@@ -359,7 +364,7 @@ func newCanvas(width, height int) (*canvas, error) {
 		fontWidth:          0, // Zero means proportional width
 		fontOrient:         zpl.OrientationNormal,
 		fieldDirection:     zpl.OrientationNormal,
-		charSet:            28,
+		charSet:            zpl.CharSetUTF8,
 		barcodeModuleWidth: 2, // Default module width
 		barcodeHeight:      100,
 	}, nil
@@ -509,30 +514,16 @@ func (c *canvas) endField() {
 	c.fieldReverse = false
 }
 
-// decodeFieldText maps field bytes to characters for the current ^CI set.
-// Sets 0–13 are code page 850, 27 is Windows-1252, and anything else
-// (including the default 28, UTF-8) is left as it is.
-func decodeFieldText(text string, charSet int) string {
-	codePage := charmap.CodePage850
-	switch {
-	case charSet >= 0 && charSet <= 13:
-	case charSet == 27:
-		codePage = charmap.Windows1252
-	default:
-		return text
-	}
-	// A single-byte code page maps every byte, so decoding cannot fail.
-	decoded, _ := codePage.NewDecoder().String(text)
-	return decoded
-}
-
 // drawText renders text at the current position using the current font settings.
 func (c *canvas) drawText(text string) {
 	if text == "" {
 		return
 	}
 
-	text = decodeFieldText(text, c.charSet)
+	// Text under a set that has no encoding is drawn as it is, as UTF-8.
+	if textEncoding, err := zpl.CharacterSetEncoding(c.charSet); err == nil {
+		text, _ = textEncoding.NewDecoder().String(text)
+	}
 
 	height := c.fontHeight
 	if height == 0 {

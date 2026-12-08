@@ -1,6 +1,7 @@
 package zpl
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -45,6 +46,13 @@ func TestFieldData(t *testing.T) {
 		{"simple text", "Hello", "^FDHello^FS"},
 		{"with numbers", "Order #12345", "^FDOrder #12345^FS"},
 		{"empty", "", "^FD^FS"},
+		{"caret", "a^b", "^FH^FDa_5Eb^FS"},
+		{"tilde", "a~b", "^FH^FDa_7Eb^FS"},
+		{"control", "a\x1eb", "^FH^FDa_1Eb^FS"},
+		{"delete", "a\x7fb", "^FH^FDa_7Fb^FS"},
+		{"underscore", "a_b", "^FDa_b^FS"},
+		{"underscore and caret", "a_b^", "^FH^FDa_5Fb_5E^FS"},
+		{"byte above ASCII", "caf\xe9", "^FDcaf\xe9^FS"},
 	}
 
 	for _, tt := range tests {
@@ -129,9 +137,59 @@ func TestFieldBlock(t *testing.T) {
 }
 
 func TestComment(t *testing.T) {
-	comment := NewComment("This is a test comment")
-	expected := "^FX This is a test comment"
-	if got := comment.ZPL(); got != expected {
-		t.Errorf("ZPL() = %s, want %s", got, expected)
+	tests := []struct {
+		name string
+		text string
+		want string
+	}{
+		{"plain text", "This is a test comment", "^FX This is a test comment"},
+		{"caret and tilde", "a~b^c", "^FX a b c"},
 	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := NewComment(tt.text).ZPL(); got != tt.want {
+				t.Errorf("ZPL() = %s, want %s", got, tt.want)
+			}
+		})
+	}
+}
+
+// FuzzFieldDataReadsBack checks that field data reads back as it was given:
+// through the hex escapes of any ^FH indicator, through a field that has that
+// ^FH, and through the ZPL a command writes.
+func FuzzFieldDataReadsBack(f *testing.F) {
+	f.Add("Hello", byte('_'))
+	f.Add("a^b~c_d", byte('_'))
+	f.Add("[)>\x1e01\x1d96\x04", byte('#'))
+	f.Add("_41", byte('4'))
+	f.Add("caf\xe9 \x00\x7f", byte(0xe9))
+	f.Fuzz(func(t *testing.T, data string, indicator byte) {
+		escaped := encodeHexEscapes(data, indicator, defaultPrefixes)
+		if got := decodeHexEscapes(escaped, indicator); got != data {
+			t.Fatalf("data %q with indicator %q is written as %q and reads back as %q", data, indicator, escaped, got)
+		}
+
+		// The same through a field that has a ^FH with that indicator. A
+		// prefix, a line break and a NUL cannot be one. The field starts
+		// with an escape, so it reads as "A" only with that indicator.
+		if strings.IndexByte("^~\r\n\x00", indicator) < 0 {
+			src := "^XA^FO1,2^FH" + string([]byte{indicator}) + "^FD" + string([]byte{indicator}) + "41^FS^XZ"
+			label := mustParse(t, src)
+			if fields := label.Fields(); len(fields) != 1 || fields[0].Data != "A" {
+				t.Fatalf("%q reads as %#v", src, fields)
+			}
+			if err := label.SetFieldData(0, data); err != nil {
+				t.Fatalf("SetFieldData(0, %q) on %q: %v", data, src, err)
+			}
+			if fields := label.Fields(); len(fields) != 1 || fields[0].Data != data {
+				t.Fatalf("data %q set in %q is written as %q and reads back as %#v", data, src, label.ZPL(), fields)
+			}
+		}
+
+		generated := NewLabel().Add(NewFieldOrigin(1, 2)).Add(NewFieldData(data)).ZPL()
+		fields := mustParse(t, generated).Fields()
+		if len(fields) != 1 || fields[0].Data != data {
+			t.Fatalf("data %q is written as %q and reads back as %#v", data, generated, fields)
+		}
+	})
 }

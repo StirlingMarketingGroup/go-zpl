@@ -265,7 +265,7 @@ func ExampleImageConverter() {
 	fmt.Println(label)
 	// Output:
 	// ^XA
-	// ^GFA,8,8,1,F0F0F0F000000000
+	// ^GFA,8,8,1,F0F0F0F000000000^FS
 	// ^XZ
 }
 

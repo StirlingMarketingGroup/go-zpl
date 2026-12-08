@@ -281,7 +281,7 @@ func (l *Label) DeleteField(index int) error {
 //
 // The commands must make exactly one field, such as NewFieldOrigin,
 // NewScalableFont and NewFieldData. When the last command does not write ^FS,
-// as the graphic commands do not, InsertField adds it. The commands cannot
+// as a box or a circle does not, InsertField adds it. The commands cannot
 // hold ^CC, ^CT or ^CD. Each command is written as its ZPL, as Add writes it.
 // Each ^ and ~ that starts a command then becomes the caret or the tilde in
 // force where the field goes, and each comma of a command becomes the
@@ -347,8 +347,9 @@ func (l *Label) InsertField(index int, commands ...Command) error {
 		return errors.New("zpl: the commands must make exactly one field, with no command before or after it")
 	}
 	// The ^FS that InsertField adds is one of the commands the label must
-	// read. It is put on the list by hand: read back from the text, a graphic
-	// that counts more bytes than it holds would take it as data unseen.
+	// read. It is put on the list by hand: read back from the text, a command
+	// that counts more bytes than it holds, as a caller's own ^GFB can, would
+	// take it as data unseen.
 	if !made[0].closed {
 		written = append(written, sourceCommand{start: text.Len(), code: "FS"})
 		text.WriteString("^FS")

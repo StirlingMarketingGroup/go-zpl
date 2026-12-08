@@ -1075,6 +1075,15 @@ func TestInsertField(t *testing.T) {
 		want  string
 	}{
 		{
+			// The graphic writes the ^FS of its field, and the length of its
+			// data as its first count, whatever DataBytes says.
+			name:  "binary graphic",
+			src:   src,
+			index: 2,
+			cmds:  []Command{NewFieldOrigin(1, 2), &GraphicField{Format: GraphicFieldBinary, DataBytes: 8, TotalBytes: 1, BytesPerRow: 1, BinaryData: []byte("X")}},
+			want:  "^XA^FO0,0^FDA^FS^FO0,10^FDB^FS^FO1,2^GFB,1,1,1,X^FS^XZ",
+		},
+		{
 			name:  "start",
 			src:   src,
 			index: 0,
@@ -1356,9 +1365,6 @@ func (c rawCommand) WriteTo(w io.Writer) (int64, error) {
 func TestInsertFieldRefused(t *testing.T) {
 	src := "^XA^FO0,0^FDA^FS^XZ"
 	open := "^XA^FO0,0^FDopen^XZ"
-	// Its count would take the ^FS and the start of the next field as data.
-	short := NewGraphicFieldBinary(1, []byte("X"))
-	short.DataBytes = 8
 	aztec := NewBarcodeAztec("1", 3)
 	aztec.SymbolID = "a;b"
 	tests := []struct {
@@ -1503,16 +1509,19 @@ func TestInsertFieldRefused(t *testing.T) {
 			wantErr: "would not read the new field",
 		},
 		{
+			// Its count would take the ^FS and the start of the next field
+			// as data. A GraphicField writes the length of its data, so only
+			// a caller's own command can write such a count.
+			name:    "a graphic that counts more bytes than it holds",
+			src:     src,
+			cmds:    []Command{NewFieldOrigin(1, 2), rawCommand("^GFB,8,1,1,X")},
+			wantErr: "would not read the new field",
+		},
+		{
 			name:    "after a ^CC that has no character yet",
 			src:     "^XA^FO0,0^FDA^FS^CC",
 			index:   1,
 			cmds:    []Command{NewFieldOrigin(1, 2), NewFieldData("Z")},
-			wantErr: "would not read the new field",
-		},
-		{
-			name:    "a graphic that counts more bytes than it holds",
-			src:     src,
-			cmds:    []Command{NewFieldOrigin(1, 2), short},
 			wantErr: "would not read the new field",
 		},
 	}

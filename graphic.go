@@ -1,8 +1,13 @@
 package zpl
 
 import (
+	"bytes"
+	"compress/zlib"
+	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"io"
+	"strings"
 )
 
 // GraphicBox represents a ^GB command for drawing boxes/rectangles.
@@ -238,16 +243,22 @@ const (
 )
 
 // GraphicField represents a ^GF command for embedding bitmap graphics.
+//
+// The ZPL method writes the command, its data and the ^FS that ends its
+// field. Binary data ends by its count, so for the binary formats the first
+// count it writes is the length of BinaryData, whatever DataBytes holds.
 type GraphicField struct {
 	Format      GraphicFieldFormat
-	DataBytes   int    // Total bytes in the data
+	DataBytes   int    // The first count of the ASCII format, which Zebra's guide wants to match TotalBytes; the binary formats write the length of BinaryData
 	TotalBytes  int    // Total bytes comprising the graphic
 	BytesPerRow int    // Number of bytes per row
-	Data        string // Hex data (for ASCII format)
+	Data        string // The data of the ASCII format, in any form that ^GFA takes; Bitmap reads it
 	BinaryData  []byte // The bytes as sent (for the binary and compressed binary formats)
 }
 
-// NewGraphicFieldASCII creates a new graphic field with ASCII hex data.
+// NewGraphicFieldASCII creates a new graphic field with ASCII hex data. It
+// takes the two counts from the length of data, so data is plain hex digits:
+// for another form of ^GFA data, set the fields of a GraphicField.
 func NewGraphicFieldASCII(bytesPerRow int, data string) *GraphicField {
 	return &GraphicField{
 		Format:      GraphicFieldASCII,
@@ -269,18 +280,210 @@ func NewGraphicFieldBinary(bytesPerRow int, data []byte) *GraphicField {
 	}
 }
 
+// Bitmap returns the graphic's dots, row after row. A row is BytesPerRow
+// bytes, or one byte when BytesPerRow is 0 or less. A byte is eight dots from
+// left to right, and a set bit is a black dot.
+//
+// The data of the ASCII format (^GFA) can be hex digits, Zebra's compressed
+// hex, or :B64: or :Z64: text, and Bitmap reads each. A byte is two hex
+// digits: a last digit alone is left out. For the binary format (^GFB) the
+// dots are BinaryData, and the slice that Bitmap returns shares its bytes.
+// Bitmap returns no dots for the compressed binary format (^GFC), whose
+// compression Zebra has not published (issue 86), for :B64: or :Z64: text
+// that does not decode, and for a Format that is none of the three constants.
+//
+// The graphic is TotalBytes bytes long: a printer ignores the data after
+// them, and Bitmap leaves it out. A TotalBytes of 0 or less sets no length.
+// The data of the ASCII format is read up to 16 MiB of dots.
+func (g *GraphicField) Bitmap() []byte {
+	var bitmap []byte
+	switch g.Format {
+	case GraphicFieldASCII:
+		// Text that does not decode gives no digits. The digits are hex, so
+		// the decode gives every whole byte, and its one error is for a last
+		// digit alone.
+		digits, _ := graphicFieldHex(g.Data, g.BytesPerRow)
+		bitmap, _ = hex.DecodeString(digits)
+	case GraphicFieldBinary:
+		bitmap = g.BinaryData
+	}
+	if g.TotalBytes > 0 && len(bitmap) > g.TotalBytes {
+		bitmap = bitmap[:g.TotalBytes]
+	}
+	return bitmap
+}
+
 // ZPL returns the ZPL representation.
 func (g *GraphicField) ZPL() string {
-	data := g.Data
+	dataBytes, data := g.DataBytes, g.Data
 	switch g.Format {
 	case GraphicFieldBinary, GraphicFieldCompressed:
-		data = string(g.BinaryData)
+		// Binary data ends by its count, so the count is its length.
+		dataBytes, data = len(g.BinaryData), string(g.BinaryData)
 	}
-	return fmt.Sprintf("^GF%c,%d,%d,%d,%s", g.Format, g.DataBytes, g.TotalBytes, g.BytesPerRow, data)
+	return fmt.Sprintf("^GF%c,%d,%d,%d,%s^FS", g.Format, dataBytes, g.TotalBytes, g.BytesPerRow, data)
 }
 
 // WriteTo writes the ZPL to the writer.
 func (g *GraphicField) WriteTo(w io.Writer) (int64, error) {
 	n, err := io.WriteString(w, g.ZPL())
 	return int64(n), err
+}
+
+// maxGraphicFieldBytes is the most dots, in bytes, that the data of one ^GF
+// field is read to. A few bytes of compressed data can claim any size, so the
+// data is cut here. No label comes near it: a graphic that covers a 4 by 6
+// inch label at 600 dpi is about 1 MB.
+const maxGraphicFieldBytes = 16 << 20
+
+// graphicFieldHex returns the dots of ^GFA data as plain hex digits: two for
+// each byte, and a last one alone when the data ends in the middle of a
+// byte. data is the text after the command's header, in any form that ^GFA
+// takes, and bytesPerRow is the header's.
+//
+// Data that starts with :B64: or :Z64: is Base64 text, of zlib data under
+// :Z64:, and a colon and a CRC end it. The CRC is not checked (issue 103).
+// Such data is never read as hex: when it does not decode, ok is false. Any
+// other data is hex digits, which Zebra's compression may have shortened.
+func graphicFieldHex(data string, bytesPerRow int) (digits string, ok bool) {
+	text := strings.TrimSpace(data)
+	encoded, inflate := strings.CutPrefix(text, ":Z64:")
+	if !inflate {
+		var isBase64 bool
+		if encoded, isBase64 = strings.CutPrefix(text, ":B64:"); !isBase64 {
+			return decompressGraphicFieldASCII(data, bytesPerRow), true
+		}
+	}
+	if i := strings.LastIndexByte(encoded, ':'); i >= 0 {
+		encoded = encoded[:i]
+	}
+
+	bitmap, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		// Base64 text with its padding left out is read too.
+		bitmap, err = base64.RawStdEncoding.DecodeString(encoded)
+	}
+	if err != nil {
+		return "", false
+	}
+	if inflate {
+		zr, err := zlib.NewReader(bytes.NewReader(bitmap))
+		if err != nil {
+			return "", false
+		}
+		// One byte past the limit: data that ends at the limit is then read
+		// to its end, where zlib checks it.
+		bitmap, err = io.ReadAll(io.LimitReader(zr, maxGraphicFieldBytes+1))
+		_ = zr.Close()
+		if err != nil {
+			return "", false
+		}
+	}
+	// Longer data is cut, as hex digits are.
+	bitmap = bitmap[:min(len(bitmap), maxGraphicFieldBytes)]
+	var out strings.Builder
+	out.Grow(len(bitmap) * 2)
+	for _, b := range bitmap {
+		out.WriteByte(hexDigits[b>>4])
+		out.WriteByte(hexDigits[b&0x0F])
+	}
+	return out.String(), true
+}
+
+// decompressGraphicFieldASCII expands Zebra's alternative data-compression scheme
+// used in ^GFA fields into plain hex nibbles. Plain hex digits keep their case,
+// whitespace is ignored, and the output stops at twice maxGraphicFieldBytes digits.
+//
+// Rules (row length = bytesPerRow*2 nibbles):
+//   - whitespace: ignore
+//   - hex digit 0-9A-Fa-f: emit it count times (count defaults to 1); reset count
+//   - uppercase G..Z: count += (ch - 'F')      // G=1 … Z=20; consecutive accumulate
+//   - lowercase g..z: count += 20 * (ch - 'f') // g=20 … z=400
+//   - ',' : fill remainder of current row with '0'
+//   - '!' : fill remainder of current row with 'F'
+//   - ':' : emit a copy of the previous complete row (or a row of '0' if none yet)
+func decompressGraphicFieldASCII(data string, bytesPerRow int) string {
+	if bytesPerRow <= 0 {
+		bytesPerRow = 1
+	}
+	rowLen := min(bytesPerRow, maxGraphicFieldBytes) * 2
+	maxLen := maxGraphicFieldBytes * 2
+
+	var out strings.Builder
+	out.Grow(min(len(data), maxGraphicFieldBytes) * 2)
+
+	// write adds hex digits to the output, up to the limit. Each loop below
+	// stops when the output is full.
+	write := func(digits []byte) {
+		out.Write(digits[:min(len(digits), maxLen-out.Len())])
+	}
+
+	var row []byte
+	var prevRow []byte
+	count := 0
+
+	emitNibble := func(ch byte, n int) {
+		for i := 0; i < n && out.Len() < maxLen; i++ {
+			row = append(row, ch)
+			if len(row) == rowLen {
+				write(row)
+				prevRow = append(prevRow[:0], row...)
+				row = row[:0]
+			}
+		}
+	}
+
+	fillRest := func(fill byte) {
+		for i := len(row); i < rowLen; i++ {
+			row = append(row, fill)
+		}
+		write(row)
+		prevRow = append(prevRow[:0], row...)
+		row = row[:0]
+		count = 0
+	}
+
+	for i := 0; i < len(data) && out.Len() < maxLen; i++ {
+		ch := data[i]
+		switch {
+		case ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n':
+			// ignore whitespace
+		case (ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'F') || (ch >= 'a' && ch <= 'f'):
+			n := count
+			if n == 0 {
+				n = 1
+			}
+			// Hex digits keep their case.
+			emitNibble(ch, n)
+			count = 0
+		case ch >= 'G' && ch <= 'Z':
+			count = min(count+int(ch-'F'), maxLen)
+		case ch >= 'g' && ch <= 'z':
+			count = min(count+20*int(ch-'f'), maxLen)
+		case ch == ',':
+			fillRest('0')
+		case ch == '!':
+			fillRest('F')
+		case ch == ':':
+			if prevRow == nil {
+				prevRow = bytes.Repeat([]byte{'0'}, rowLen)
+			}
+			n := count
+			if n == 0 {
+				n = 1
+			}
+			for j := 0; j < n && out.Len() < maxLen; j++ {
+				write(prevRow)
+			}
+			row = row[:0]
+			count = 0
+		default:
+			// Unknown character — ignore
+		}
+	}
+
+	// Append any incomplete trailing row
+	write(row)
+
+	return out.String()
 }

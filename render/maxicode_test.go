@@ -1,7 +1,7 @@
 package render
 
 import (
-	"errors"
+	"bytes"
 	"image"
 	"image/png"
 	"os"
@@ -70,15 +70,12 @@ func decodeMaxiCode(t *testing.T, img image.Image) []byte {
 	}
 	tmp.Close()
 
+	var stderr bytes.Buffer
 	cmd := exec.Command(bin, tmp.Name())
+	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		stderr := ""
-		var ee *exec.ExitError
-		if errors.As(err, &ee) {
-			stderr = string(ee.Stderr)
-		}
-		t.Fatalf("maxicode-decode failed: %v\n%s", err, stderr)
+		t.Fatalf("maxicode-decode failed: %v\n%s", err, stderr.String())
 	}
 
 	return out

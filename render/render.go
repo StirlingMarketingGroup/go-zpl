@@ -54,9 +54,16 @@
 //     (issue 121).
 //   - A QR code at a ^FT is drawn with its last row on the point's row. A
 //     Zebra printed one 6.2 dots higher (issue 122).
-//   - A QR code is drawn with mask 0. A Zebra picked another mask for 5 of
-//     the 16 QR codes we printed, by a rule not yet known. Such a code reads
-//     back the same, but its modules differ from the print (issue 128).
+//   - A Zebra picks a QR code's mask by a rule not yet known. The renderer
+//     picks the mask that scores lowest by the first two penalty rules of
+//     ISO/IEC 18004. Scored on what a Zebra printed, that rule gives the
+//     printed mask for 34 of the 55 QR codes we scanned. A code with another
+//     mask reads back the same, but its modules differ from the print (issue
+//     128).
+//   - A QR code with two switches and no data (^FDAB), or with ASCII in a
+//     Kanji part, is not drawn. A Zebra prints one for each: for the first
+//     it reads past the field data, and no reader decodes the second. These
+//     are printer firmware faults, not rules to copy (issue 128).
 //   - A compressed binary graphic (^GFC) is not drawn: Zebra has not
 //     published its compression (issue 86). Neither is a graphic recalled
 //     with ^XG or ^IM (issue 48).

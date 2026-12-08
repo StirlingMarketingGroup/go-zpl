@@ -16,9 +16,11 @@ import (
 )
 
 // drawQRCode renders a QR code at the current position. The rules in this
-// file follow a Zebra's print of testdata/visual/qr_switches and
-// qr_switches_2.
+// file follow a Zebra's print of testdata/visual/qr_switches, qr_switches_2
+// and qr_mask_survey.
 func (c *canvas) drawQRCode(bc *zpl.BarcodeQR) {
+	// A field with no data after its switches draws nothing. A Zebra prints
+	// ^FDAB by reading past the field data, a firmware fault (issue 128).
 	if bc.Data == "" {
 		return
 	}
@@ -73,7 +75,8 @@ func (c *canvas) drawQRCode(bc *zpl.BarcodeQR) {
 // qrSegments returns what the symbol holds: the mixed mode header, when the
 // field has one, and then the data. With automatic input the data is split as
 // automaticText splits it. With manual input it is the label's parts,
-// separated by commas, each in the character mode the label names.
+// separated by commas, each in the character mode consumeQRPart reads from
+// its first byte.
 func qrSegments(bc *zpl.BarcodeQR) ([]coding.Encoding, error) {
 	var segments []coding.Encoding
 	if bc.MixedMode != nil {
@@ -104,13 +107,16 @@ func qrSegments(bc *zpl.BarcodeQR) ([]coding.Encoding, error) {
 // consumeQRPart reads the part at the start of manual input data: a character
 // mode and its data. It returns the part and what follows it.
 //
-// A byte part is B, four digits and that many bytes, commas included. Any
-// other part runs to the next comma or to the end, so rest starts with that
-// comma or is empty. A part with no data is an error: a symbol with nothing
-// to hold is not drawn.
+// A byte part is B, four digits and that many bytes, commas included, or the
+// bytes left when fewer are. Any other part runs to the next comma or to the
+// end, so rest starts with that comma or is empty. A Zebra reads the first
+// byte as the mode whatever it is: N, B and K are theirs, and any other byte,
+// a comma too, is alphanumeric. A part with no byte at all is an empty
+// alphanumeric segment, and an N or a K with no data an empty segment of its
+// mode.
 func consumeQRPart(data string) (segment coding.Encoding, rest string, err error) {
 	if data == "" {
-		return nil, "", errors.New("qr code part has no character mode")
+		return coding.Alpha(""), "", nil
 	}
 	mode, part := data[0], data[1:]
 	if mode == 'B' {
@@ -121,36 +127,33 @@ func consumeQRPart(data string) (segment coding.Encoding, rest string, err error
 		if err != nil {
 			return nil, "", errors.New("qr code byte count is not four digits")
 		}
-		end := 4 + int(count)
-		if end > len(part) {
-			return nil, "", errors.New("qr code byte count is larger than the bytes left")
-		}
-		part, rest = part[4:end], part[end:]
-	} else if end := strings.IndexByte(part, ','); end >= 0 {
-		part, rest = part[:end], part[end:]
+		end := min(4+int(count), len(part))
+		return coding.String(part[4:end]), part[end:], nil
 	}
-	if part == "" {
-		return nil, "", errors.New("qr code part has no data")
+	if end := strings.IndexByte(part, ','); end >= 0 {
+		part, rest = part[:end], part[end:]
 	}
 	switch mode {
 	case 'N':
 		return numeric(part), rest, nil
-	case 'A':
-		// A Zebra reads a small letter as its capital: MM,Aabc prints ABC.
-		// No other character is folded.
-		return coding.Alpha(strings.Map(func(r rune) rune {
-			if 'a' <= r && r <= 'z' {
-				return r - 'a' + 'A'
-			}
-			return r
-		}, part)), rest, nil
-	case 'B':
-		return coding.String(part), rest, nil
 	case 'K':
 		return kanji(part), rest, nil
 	}
-	return nil, "", fmt.Errorf("qr code character mode %q", mode)
+	// A Zebra reads a small letter as its capital, and any other byte
+	// outside the 45 as 0: MM,Aabc prints ABC, and MM,Aa@b prints A0B.
+	alpha := []byte(part)
+	for i, c := range alpha {
+		if 'a' <= c && c <= 'z' {
+			alpha[i] = c - 'a' + 'A'
+		} else if strings.IndexByte(alphanumericSet, c) < 0 {
+			alpha[i] = '0'
+		}
+	}
+	return coding.Alpha(alpha), rest, nil
 }
+
+// alphanumericSet is the 45 characters of QR's alphanumeric mode.
+const alphanumericSet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:"
 
 // numeric is QR's numeric mode, a string type that implements
 // coding.Encoding as coding.Num does. A Zebra reads each byte of a numeric
@@ -228,7 +231,7 @@ func (s automaticText) segments(v coding.Version) []coding.Encoding {
 	for i := 0; i < len(s); i++ {
 		holds := [modes]bool{
 			byteMode:         true,
-			alphanumericMode: strings.IndexByte("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:", s[i]) >= 0,
+			alphanumericMode: strings.IndexByte(alphanumericSet, s[i]) >= 0,
 			numericMode:      '0' <= s[i] && s[i] <= '9',
 		}
 		next := [modes]int{unreachable, unreachable, unreachable}
@@ -354,9 +357,9 @@ func (s structuredAppend) Encode(b *coding.Bits, _ coding.Version) {
 	b.Write(uint(s.Parity), 8)
 }
 
-// encodeQR builds the smallest symbol that holds segments at level, with
-// mask 0. A Zebra picks its mask by a rule we do not know, and mask 0 is the
-// one it picked most often (issue 128).
+// encodeQR builds the smallest symbol that holds segments at level. Of the
+// eight masks it takes the one with the lowest qrPenalty, the first of them on
+// a tie.
 func encodeQR(level coding.Level, segments []coding.Encoding) (*coding.Code, error) {
 	// The versions are tried in order, not searched: a character count
 	// takes more bits from versions 10 and 27, so a larger version can fail
@@ -373,11 +376,60 @@ func encodeQR(level coding.Level, segments []coding.Encoding) (*coding.Code, err
 	}
 	// When no version holds the segments, v is one past the last version,
 	// and NewPlan refuses it.
-	plan, err := coding.NewPlan(v, level, 0)
-	if err != nil {
-		return nil, err
+	var best *coding.Code
+	bestPenalty := math.MaxInt
+	for mask := coding.Mask(0); mask < 8; mask++ {
+		plan, err := coding.NewPlan(v, level, mask)
+		if err != nil {
+			return nil, err
+		}
+		code, err := plan.Encode(segments...)
+		if err != nil {
+			return nil, err
+		}
+		if penalty := qrPenalty(code); penalty < bestPenalty {
+			best, bestPenalty = code, penalty
+		}
 	}
-	return plan.Encode(segments...)
+	return best, nil
+}
+
+// qrPenalty scores a symbol by the first two penalty rules of ISO/IEC 18004:
+// 3 for each run of five or more modules of one color in a row or a column,
+// plus 1 for each module past five, and 3 for each 2 by 2 block of one color.
+// Scored on the codewords a Zebra printed, the lowest score gives the printed
+// mask for 34 of the 55 QR codes we scanned. The full penalty of the standard
+// gives it for 33, and mask 0 for 23 (issue 128).
+func qrPenalty(code *coding.Code) int {
+	n := code.Size
+	runs := func(dark func(i int) bool) int {
+		penalty, run := 0, 1
+		for i := 1; i <= n; i++ {
+			if i < n && dark(i) == dark(i-1) {
+				run++
+				continue
+			}
+			if run >= 5 {
+				penalty += 3 + run - 5
+			}
+			run = 1
+		}
+		return penalty
+	}
+	penalty := 0
+	for a := 0; a < n; a++ {
+		penalty += runs(func(i int) bool { return code.Black(i, a) })
+		penalty += runs(func(i int) bool { return code.Black(a, i) })
+	}
+	for y := 1; y < n; y++ {
+		for x := 1; x < n; x++ {
+			here := code.Black(x, y)
+			if here == code.Black(x-1, y) && here == code.Black(x, y-1) && here == code.Black(x-1, y-1) {
+				penalty += 3
+			}
+		}
+	}
+	return penalty
 }
 
 // rotateImage90CW rotates an image 90 degrees clockwise.

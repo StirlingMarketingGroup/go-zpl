@@ -537,12 +537,21 @@ func TestGraphicFieldDataIsBounded(t *testing.T) {
 }
 
 func TestSplitSourceCommands(t *testing.T) {
-	bang := commandPrefixes{caret: '!', tilde: '~'}
+	bang := commandCharacters{caret: '!', tilde: '~', delimiter: ','}
+	semicolon := commandCharacters{caret: '^', tilde: '~', delimiter: ';'}
+	// inForce writes the caret and the tilde, and then the delimiter when it
+	// is not a comma: "^~" and "^~;".
+	inForce := func(characters commandCharacters) string {
+		if characters.delimiter == ',' {
+			return fmt.Sprintf("%c%c", characters.caret, characters.tilde)
+		}
+		return fmt.Sprintf("%c%c%c", characters.caret, characters.tilde, characters.delimiter)
+	}
 	tests := []struct {
-		name     string
-		prefixes commandPrefixes // in force where src starts; the default ones when not set
-		src      string
-		want     []string // each command, then the prefixes in force where src ends
+		name       string
+		characters commandCharacters // in force where src starts; the default ones when not set
+		src        string
+		want       []string // each command after the characters it was read with, then the characters in force where src ends
 	}{
 		{
 			name: "binary graphic data ends by its count",
@@ -615,7 +624,7 @@ func TestSplitSourceCommands(t *testing.T) {
 			want: []string{`^~ CT "\n"`, `^~`},
 		},
 		{
-			name: "prefixes set to what they are",
+			name: "characters set to what they are",
 			src:  "~CT~~CD,~CC^~CT~^XA",
 			want: []string{`^~ ~CT "~"`, `^~ ~CD ","`, `^~ ~CC "^"`, `^~ ~CT "~"`, `^~ XA ""`, `^~`},
 		},
@@ -625,36 +634,140 @@ func TestSplitSourceCommands(t *testing.T) {
 			want: []string{`^~ CT "^"`, `^^ XA ""`, `^^ FD "a"`, `^^ FS ""`, `^^`},
 		},
 		{
-			name:     "binary graphic data under a new caret",
-			prefixes: bang,
-			src:      "!GFB,2,2,1,!^!FS",
-			want:     []string{`!~ GF "B,2,2,1,!^"`, `!~ FS ""`, `!~`},
+			name:       "binary graphic data under a new caret",
+			characters: bang,
+			src:        "!GFB,2,2,1,!^!FS",
+			want:       []string{`!~ GF "B,2,2,1,!^"`, `!~ FS ""`, `!~`},
 		},
 		{
-			name:     "a graphic count ends at the caret in force",
-			prefixes: bang,
-			src:      "!GFB,2!FS",
-			want:     []string{`!~ GF "B,2!FS"`, `!~`},
+			name:       "a graphic count ends at the caret in force",
+			characters: bang,
+			src:        "!GFB,2!FS",
+			want:       []string{`!~ GF "B,2!FS"`, `!~`},
 		},
 		{
-			name:     "a line break that is binary data, under a new caret",
-			prefixes: bang,
-			src:      "!GFB,2,2,1,\nA!FS",
-			want:     []string{`!~ GF "B,2,2,1,\nA"`, `!~ FS ""`, `!~`},
+			name:       "a line break that is binary data, under a new caret",
+			characters: bang,
+			src:        "!GFB,2,2,1,\nA!FS",
+			want:       []string{`!~ GF "B,2,2,1,\nA"`, `!~ FS ""`, `!~`},
 		},
 		{
-			name:     "DataMatrix escape parameter under a new tilde",
-			prefixes: commandPrefixes{caret: '^', tilde: '+'},
-			src:      "^BXN,3,200,,,,+^FD1^FS+HI",
-			want:     []string{`^+ BX "N,3,200,,,,+"`, `^+ FD "1"`, `^+ FS ""`, `^+ ~HI ""`, `^+`},
+			name:       "DataMatrix escape parameter under a new tilde",
+			characters: commandCharacters{caret: '^', tilde: '+', delimiter: ','},
+			src:        "^BXN,3,200,,,,+^FD1^FS+HI",
+			want:       []string{`^+ BX "N,3,200,,,,+"`, `^+ FD "1"`, `^+ FS ""`, `^+ ~HI ""`, `^+`},
+		},
+		{
+			name: "^CD changes the delimiter",
+			src:  "^CD;^FO1;2^FDa,b;c^FS",
+			want: []string{`^~ CD ";"`, `^~; FO "1;2"`, `^~; FD "a,b;c"`, `^~; FS ""`, `^~;`},
+		},
+		{
+			name: "~CD changes the delimiter",
+			src:  "~CD;^FO1;2",
+			want: []string{`^~ ~CD ";"`, `^~; FO "1;2"`, `^~;`},
+		},
+		{
+			name: "a line break is not the new delimiter",
+			src:  "^CD\r\n;^FO1;2",
+			want: []string{`^~ CD "\r\n;"`, `^~; FO "1;2"`, `^~;`},
+		},
+		{
+			name: "no delimiter to take",
+			src:  "^CD;^XA^CD",
+			want: []string{`^~ CD ";"`, `^~; XA ""`, `^~; CD ""`, `^~;`},
+		},
+		{
+			name: "a letter that is the delimiter is part of the code after ^A",
+			src:  "^CDx^Ax30x25^FDa",
+			want: []string{`^~ CD "x"`, `^~x AX "30x25"`, `^~x FD "a"`, `^~x`},
+		},
+		{
+			name: "the delimiter set back",
+			src:  "^CD;^FO1;2^CD,^FO3,4",
+			want: []string{`^~ CD ";"`, `^~; FO "1;2"`, `^~; CD ","`, `^~ FO "3,4"`, `^~`},
+		},
+		{
+			name: "a prefix wins when the delimiter is the same character",
+			src:  "^CD^^FO1^2",
+			want: []string{`^~ CD "^"`, `^~^ FO "1"`, `^~^ 2 ""`, `^~^`},
+		},
+		{
+			name:       "DataMatrix escape parameter after six of the delimiter in force",
+			characters: semicolon,
+			src:        "^BXN;3;200;;;;~^FD1^FS",
+			want:       []string{`^~; BX "N;3;200;;;;~"`, `^~; FD "1"`, `^~; FS ""`, `^~;`},
+		},
+		{
+			name:       "six commas are not six delimiters",
+			characters: semicolon,
+			src:        "^BXN,3,200,,,,~HI^FD1^FS",
+			want:       []string{`^~; BX "N,3,200,,,,"`, `^~; ~HI ""`, `^~; FD "1"`, `^~; FS ""`, `^~;`},
+		},
+		{
+			name:       "binary graphic data ends by its count under a new delimiter",
+			characters: semicolon,
+			src:        "^GFB;4;4;1;A^~B^FS",
+			want:       []string{`^~; GF "B;4;4;1;A^~B"`, `^~; FS ""`, `^~;`},
+		},
+		{
+			name:       "a comma ends no graphic count under a new delimiter",
+			characters: semicolon,
+			src:        "^GFB,4,4,1,A^~B^FS",
+			want:       []string{`^~; GF "B,4,4,1,A"`, `^~;  ""`, `^~; ~B ""`, `^~; FS ""`, `^~;`},
+		},
+		{
+			name:       "compressed binary graphic data ends by its count under a new delimiter",
+			characters: semicolon,
+			src:        "^GFC;4;8;1;A^~B^FS",
+			want:       []string{`^~; GF "C;4;8;1;A^~B"`, `^~; FS ""`, `^~;`},
+		},
+		{
+			name:       "a prefix wins in a graphic header when the delimiter is the same character",
+			characters: commandCharacters{caret: '^', tilde: '~', delimiter: '^'},
+			src:        "^GFB^2^2^1^AB^FS",
+			want:       []string{`^~^ GF "B"`, `^~^ 2 ""`, `^~^ 2 ""`, `^~^ 1 ""`, `^~^ AB ""`, `^~^ FS ""`, `^~^`},
+		},
+		{
+			name: "the @ of a font file command is part of its code",
+			src:  "^A@N,30,30,E:F.TTF^FDa",
+			want: []string{`^~ A@ "N,30,30,E:F.TTF"`, `^~ FD "a"`, `^~`},
+		},
+		{
+			name:       "the @ of a font file command is no delimiter",
+			characters: commandCharacters{caret: '^', tilde: '~', delimiter: '@'},
+			src:        "^A@N@30@25^FDa",
+			want:       []string{`^~@ A@ "N@30@25"`, `^~@ FD "a"`, `^~@`},
+		},
+		{
+			name:       "an @ that is the caret starts the next command after ^A",
+			characters: commandCharacters{caret: '@', tilde: '~', delimiter: ','},
+			src:        "@A@FDa",
+			want:       []string{`@~ A ""`, `@~ FD "a"`, `@~`},
+		},
+		{
+			name:       "an @ that is the tilde starts the next command after ^A",
+			characters: commandCharacters{caret: '^', tilde: '@', delimiter: ','},
+			src:        "^A@HI",
+			want:       []string{`^@ A ""`, `^@ ~HI ""`, `^@`},
+		},
+		{
+			name: "the tilde wins when the delimiter is the same character",
+			src:  "^CD~^FO1~2",
+			want: []string{`^~ CD "~"`, `^~~ FO "1"`, `^~~ ~2 ""`, `^~~`},
+		},
+		{
+			name: "a line break before the DataMatrix escape parameter",
+			src:  "^BXN,3,200,,,,\n~,2^FD1",
+			want: []string{`^~ BX "N,3,200,,,,\n~,2"`, `^~ FD "1"`, `^~`},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if tt.prefixes == (commandPrefixes{}) {
-				tt.prefixes = defaultPrefixes
+			if tt.characters == (commandCharacters{}) {
+				tt.characters = defaultCharacters
 			}
-			commands, prefixes := splitSourceCommands(tt.src, tt.prefixes)
+			commands, characters := splitSourceCommands(tt.src, tt.characters)
 			got := make([]string, 0, len(commands)+1)
 			// Each command starts where the one before it ends, and the last
 			// one ends with the input.
@@ -663,7 +776,7 @@ func TestSplitSourceCommands(t *testing.T) {
 				end = commands[0].start
 			}
 			for _, cmd := range commands {
-				read := fmt.Sprintf("%c%c %s %q", cmd.prefixes.caret, cmd.prefixes.tilde, cmd.code, cmd.text)
+				read := fmt.Sprintf("%s %s %q", inForce(cmd.characters), cmd.code, cmd.text)
 				if cmd.hexIndicator != 0 {
 					read += fmt.Sprintf(" hex %c", cmd.hexIndicator)
 				}
@@ -673,7 +786,7 @@ func TestSplitSourceCommands(t *testing.T) {
 				}
 				end = cmd.end
 			}
-			got = append(got, fmt.Sprintf("%c%c", prefixes.caret, prefixes.tilde))
+			got = append(got, inForce(characters))
 			if !slices.Equal(got, tt.want) || end != len(tt.src) {
 				t.Errorf("commands end at %d of %d\n got %q\nwant %q", end, len(tt.src), got, tt.want)
 			}
@@ -725,7 +838,7 @@ func TestParsePrefixChange(t *testing.T) {
 			twin: "^XA^FO0,0^BXN,3,200,,,,+^FD123^FS^XZ",
 		},
 		{
-			name: "prefixes set to what they are first",
+			name: "characters set to what they are first",
 			src:  "~CT~~CD,~CC^~CT~\r\n^XA^FO1,1^FDa^FS^XZ",
 			twin: "^XA^FO1,1^FDa^FS^XZ",
 		},
@@ -733,6 +846,128 @@ func TestParsePrefixChange(t *testing.T) {
 			name: "the same prologue with no prefix on its first command",
 			src:  "CT~~CD,~CC^~CT~\r\n^XA^FO1,1^FDa^FS^XZ",
 			twin: "^XA^FO1,1^FDa^FS^XZ",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got, want := mustParse(t, tt.src).generatedZPL(), mustParse(t, tt.twin).generatedZPL(); got != want {
+				t.Errorf("generated\n got %q\nwant %q", got, want)
+			}
+		})
+	}
+}
+
+// A label that changes its delimiter builds the commands its twin builds with
+// commas.
+func TestParseDelimiterChange(t *testing.T) {
+	everyCommand := "^XA^CD;^PW400^LL600^LH10;20^PQ2;0;0;N^POI^CI27;1;2^CF0;40;20^FWR;1" +
+		"^FO10;20;1^A0N;30;25^FB200;2;3;C;4^FDa^FS" +
+		"^FT30;40;0^AAR;18;10^TBI;100;50^FDb^FS" +
+		"^BY3;2.5;80^FO0;0^BCR;100;N;Y;Y;A^FD12^FS" +
+		"^FO0;0^BQN;2;5^FDHA,q^FS" +
+		"^FO0;0^BXI;4;200;10;10;6;_;2^FDd^FS" +
+		"^FO0;0^B7B;5;2;4;10;Y^FDp^FS" +
+		"^FO0;0^BOR;3;Y;23;Y;2;id^FDz^FS" +
+		"^FO0;0^BD4;2;3^FDm^FS" +
+		"^FO0;0^GB30;40;5;W;2^FS" +
+		"^FO0;0^GC50;3;W^FS" +
+		"^FO0;0^GD10;20;3;W;L^FS" +
+		"^FO0;0^GE30;40;5;W^FS" +
+		"^FO0;0^GFA;2;2;1;FF00^FS^XZ"
+	tests := []struct {
+		name string
+		src  string
+		twin string
+	}{
+		{
+			name: "delimiter",
+			src:  "^XA^CD;^FO10;20^GB30;40;5^FS^XZ",
+			twin: "^XA^FO10,20^GB30,40,5^FS^XZ",
+		},
+		{
+			name: "delimiter by the control form",
+			src:  "^XA~CD;^FO10;20^FDHello^FS^XZ",
+			twin: "^XA^FO10,20^FDHello^FS^XZ",
+		},
+		{
+			name: "lower case",
+			src:  "^XA^cd;^fo1;2^fda^fs^xz",
+			twin: "^XA^FO1,2^FDa^FS^XZ",
+		},
+		{
+			name: "delimiter set back",
+			src:  "^XA^CD;^FO1;1^FDa^FS^CD,^FO2,2^FDb^FS^XZ",
+			twin: "^XA^FO1,1^FDa^FS^FO2,2^FDb^FS^XZ",
+		},
+		{
+			name: "before the label",
+			src:  "^CD;^XA^FO1;1^FDa^FS^XZ",
+			twin: "^XA^FO1,1^FDa^FS^XZ",
+		},
+		{
+			name: "in a block that prints nothing",
+			src:  "^XA^CD;^XZ^XA^FO1;2^FDa^FS^XZ",
+			twin: "^XA^FO1,2^FDa^FS^XZ",
+		},
+		{
+			name: "a ^A with no font letter where @ is the caret",
+			src:  "^XA^CD;^CC@@FO10;20@A@FDhello@FS@XZ",
+			twin: "^XA^FO10,20^A^FDhello^FS^XZ",
+		},
+		{
+			name: "a line break before the delimiter",
+			src:  "^XA^CD\r\n;^FO1;2^FDa^FS^XZ",
+			twin: "^XA^FO1,2^FDa^FS^XZ",
+		},
+		{
+			name: "a comma separates nothing after the change",
+			src:  "^XA^CD;^FO10,20^FDa^FS^XZ",
+			twin: "^XA^FO^FDa^FS^XZ",
+		},
+		{
+			name: "field data keeps its commas and the delimiter",
+			src:  "^XA^CD;^FO1;1^FDa,b;c^FS^XZ",
+			twin: "^XA^FO1,1^FDa,b;c^FS^XZ",
+		},
+		{
+			name: "the switches of a QR code end with a comma",
+			src:  "^XA^CD;^FO1;1^BQN;2;5^FDHA,x;y^FS^XZ",
+			twin: "^XA^FO1,1^BQN,2,5^FDHA,x;y^FS^XZ",
+		},
+		{
+			name: "a comma in ASCII graphic data fills its row",
+			src:  "^XA^CD;^FO0;0^GFA;4;4;2;F,F,^FS^XZ",
+			twin: "^XA^FO0,0^GFA,4,4,2,F,F,^FS^XZ",
+		},
+		{
+			name: "the delimiter in ASCII graphic data fills no row",
+			src:  "^XA^CD;^FO0;0^GFA;2;2;1;F;F;^FS^XZ",
+			twin: "^XA^FO0,0^GFA,2,2,1,FF^FS^XZ",
+		},
+		{
+			name: "binary graphic data keeps its bytes",
+			src:  "^XA^CD;^FO0;0^GFB;2;2;1;,;^FS^XZ",
+			twin: "^XA^FO0,0^GFB,2,2,1,,;^FS^XZ",
+		},
+		{
+			name: "DataMatrix escape parameter",
+			src:  "^XA^CD;^FO0;0^BXN;3;200;;;;~^FD123^FS^XZ",
+			twin: "^XA^FO0,0^BXN,3,200,,,,~^FD123^FS^XZ",
+		},
+		{
+			name: "a delimiter that is a space",
+			src:  "^XA^CD ^FO10 20^A0N 30 30^FDa^FS^XZ",
+			twin: "^XA^FO10,20^A0N,30,30^FDa^FS^XZ",
+		},
+		{
+			name: "a delimiter outside ASCII",
+			src:  "^XA^CD\xe9^FO10\xe920^FDa^FS^XZ",
+			twin: "^XA^FO10,20^FDa^FS^XZ",
+		},
+		{
+			name: "every command that takes parameters",
+			src:  everyCommand,
+			twin: strings.ReplaceAll(everyCommand, ";", ","),
 		},
 	}
 	for _, tt := range tests {
@@ -780,6 +1015,44 @@ func TestParseAllPrefixChangeLasts(t *testing.T) {
 	}
 }
 
+func TestParseAllDelimiterChangeLasts(t *testing.T) {
+	src := "^XA^CD;^FO1;2^FDA^FS^XZ\n^XA^FO3;4^FDB^FS^XZ"
+	labels := mustParseAll(t, src)
+	if len(labels) != 2 {
+		t.Fatalf("labels: %d", len(labels))
+	}
+	if got := labels[0].ZPL() + labels[1].ZPL(); got != src {
+		t.Fatalf("joined %q", got)
+	}
+	second := labels[1]
+	fields := second.Fields()
+	if second.ZPL() != "^XA^FO3;4^FDB^FS^XZ" || fields[0].X != 3 || fields[0].Y != 4 || fields[0].Data != "B" {
+		t.Fatalf("second label %q, fields %#v", second.ZPL(), fields)
+	}
+
+	// Each edit reads the second label's part with the delimiter the first one set.
+	if err := second.SetFieldData(0, "C;D,E"); err != nil {
+		t.Fatal(err)
+	}
+	fields = second.Fields()
+	if second.ZPL() != "^XA^FO3;4^FDC;D,E^FS^XZ" || fields[0].X != 3 || fields[0].Y != 4 || fields[0].Data != "C;D,E" {
+		t.Fatalf("after SetFieldData %q, fields %#v", second.ZPL(), fields)
+	}
+	if err := second.InsertField(1, NewFieldOrigin(5, 6), NewGraphicBox(7, 8, 1)); err != nil {
+		t.Fatal(err)
+	}
+	if got := second.ZPL(); got != "^XA^FO3;4^FDC;D,E^FS^FO5;6^GB7;8;1;B;0^FS^XZ" {
+		t.Fatalf("after InsertField %q", got)
+	}
+	if err := second.DeleteField(0); err != nil {
+		t.Fatal(err)
+	}
+	fields = second.Fields()
+	if second.ZPL() != "^XA^FO5;6^GB7;8;1;B;0^FS^XZ" || len(fields) != 1 || fields[0].X != 5 || fields[0].Y != 6 || fields[0].Kind != FieldGraphic {
+		t.Fatalf("after DeleteField %q, fields %#v", second.ZPL(), fields)
+	}
+}
+
 func FuzzParseRoundTrip(f *testing.F) {
 	for _, src := range roundTripInputs() {
 		f.Add(src)
@@ -817,6 +1090,12 @@ func roundTripInputs() []string {
 		"~CT~~CD,~CC^~CT~\r\n^XA^FO0,0^FDX^FS^XZ",
 		"^XA^CC",
 		"^XA^FO0,0^GFC,4,8,1,^XZ~^FS^FO0,20^FDX^FS^XZ",
+		"^XA^CD;^FO10;20^GB30;40;5^FS^XZ",
+		"^XA^CD;^FO0;0^FDA^FS^XZ\n^XA^FO0;0^FDB^FS^XZ",
+		"~CD;^XA^FO0;0^GFB;4;4;1;A^~B^FS^BXN;3;200;;;;~^FD1^FS^XZ",
+		"^XA^CD",
+		"^XA^CD\xe9^FO1\xe92^FDA^FS^XZ",
+		"^XA^CD^^FO1^2^FDA^FS^XZ",
 	}
 }
 

@@ -55,8 +55,8 @@ func NewFieldData(data string) *FieldData {
 // data that holds one is written under a ^FH, as hex escapes.
 func fieldDataZPL(data string) string {
 	for i := 0; i < len(data); i++ {
-		if needsHexEscape(data[i], defaultPrefixes) {
-			return "^FH^FD" + encodeHexEscapes(data, '_', defaultPrefixes) + "^FS"
+		if needsHexEscape(data[i], defaultCharacters) {
+			return "^FH^FD" + encodeHexEscapes(data, '_', defaultCharacters) + "^FS"
 		}
 	}
 	return "^FD" + data + "^FS"

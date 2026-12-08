@@ -16,10 +16,16 @@ import (
 //
 // Parse leaves out a command it does not know, and reports no error for it.
 //
-// ^CC and ^CT change the characters a command starts with. Parse reads every
-// command after them with the new ones. Text generated from a label's
-// commands is always written with ^ and ~, and field data that holds one of
-// them is written as ^FH hex escapes.
+// ^CC and ^CT change the characters a command starts with, and ^CD changes
+// the delimiter, the character that separates a command's parameters. Parse
+// reads every command after them with the new ones. The delimiter separates
+// parameters only: a comma in field data stays a comma, and so do the comma
+// after the switches of a QR code and a comma in the data of a ^GF graphic.
+// Text generated from a label's commands is always written with ^, ~ and
+// commas, and field data that holds a ^ or a ~ is written as ^FH hex escapes.
+// A parameter has no escape: one that holds a comma, a ^ or a ~, such as the
+// ID of a ^BO, is written as it is and reads back as something else (issue
+// 100).
 //
 // A parsed label writes its source back: ZPL returns the text the label was
 // parsed from, and SetFieldData, DeleteField and InsertField change that
@@ -35,7 +41,7 @@ func Parse(zpl string) (*Label, error) {
 	if len(labels) > 0 {
 		return labels[0], nil
 	}
-	if formats := parseFormats(zpl, defaultPrefixes); len(formats) > 0 {
+	if formats := parseFormats(zpl, defaultCharacters); len(formats) > 0 {
 		return formats[0], nil
 	}
 
@@ -64,58 +70,58 @@ func Parse(zpl string) (*Label, error) {
 // its ^XZ and the text up to the next command. A skipped block stays with the
 // label that follows it, and what follows the last label stays with that one.
 //
-// A ^CC or ^CT stays in force in the labels after it. Each label keeps its
-// own bytes, so a label that relies on a prefix set before it reads
+// A ^CC, ^CT or ^CD stays in force in the labels after it. Each label keeps
+// its own bytes, so a label that relies on a ^CC, ^CT or ^CD before it reads
 // differently when it is parsed alone.
 func ParseAll(zpl string) ([]*Label, error) {
 	labels := make([]*Label, 0)
-	for _, format := range parseFormats(zpl, defaultPrefixes) {
+	for _, format := range parseFormats(zpl, defaultCharacters) {
 		if format.HasDrawableContent() {
 			labels = append(labels, format)
 		}
 	}
 
-	start, prefixes := 0, defaultPrefixes
+	start, characters := 0, defaultCharacters
 	for i, label := range labels {
-		label.parsed.partStart, label.parsed.partPrefixes = start, prefixes
+		label.parsed.partStart, label.parsed.partCharacters = start, characters
 		if i < len(labels)-1 {
 			label.parsed.partEnd = label.parsed.xzEnd
 		}
-		start, prefixes = label.parsed.partEnd, label.parsed.xzPrefixes
+		start, characters = label.parsed.partEnd, label.parsed.xzCharacters
 	}
 	return labels, nil
 }
 
-// commandPrefixes are the two characters a command starts with: the caret
-// starts a format command and the tilde a control command. ^CC and ^CT change
-// them for every command that follows, in this label and in the labels after
-// it.
-type commandPrefixes struct {
-	caret, tilde byte
+// commandCharacters are the three characters a label can change. The caret
+// starts a format command, the tilde starts a control command, and the
+// delimiter separates a command's parameters. ^CC, ^CT and ^CD change them
+// for every command that follows, in this label and in the labels after it.
+type commandCharacters struct {
+	caret, tilde, delimiter byte
 }
 
-var defaultPrefixes = commandPrefixes{caret: '^', tilde: '~'}
+var defaultCharacters = commandCharacters{caret: '^', tilde: '~', delimiter: ','}
 
 // sourceCommand is one command as written in the source.
 type sourceCommand struct {
 	start int    // offset of the prefix character
 	end   int    // offset of the next command's prefix, or len(input)
-	code  string // the command in upper case without its caret: "FO", "A0"; a control command starts with ~, whatever tilde is in force: "~JA"
+	code  string // the command in upper case without its caret: "FO", "A0", "A@"; a control command starts with ~, whatever tilde is in force: "~JA"
 	text  string // what follows the code, up to end
 
-	prefixes     commandPrefixes // the prefixes the command was read with; a ^CC or ^CT changes them for the next command
-	hexIndicator byte            // the ^FH indicator a ^FD or ^FV is read with; 0 when it has none
+	characters   commandCharacters // the characters the command was read with; a ^CC, ^CT or ^CD changes them for the next command
+	hexIndicator byte              // the ^FH indicator a ^FD or ^FV is read with; 0 when it has none
 }
 
 // splitSourceCommands splits ZPL into its commands. Every byte from the first
 // prefix character on belongs to exactly one command, and each command
-// records what it was read with: the prefixes, and for field data the ^FH
-// indicator. prefixes are the ones in force where input starts. The ones in
+// records what it was read with: the characters, and for field data the ^FH
+// indicator. characters are the ones in force where input starts. The ones in
 // force where it ends are returned with the commands.
-func splitSourceCommands(input string, prefixes commandPrefixes) ([]sourceCommand, commandPrefixes) {
+func splitSourceCommands(input string, characters commandCharacters) ([]sourceCommand, commandCharacters) {
 	var commands []sourceCommand
 	var hexIndicator byte
-	for start := nextPrefix(input, 0, prefixes); start < len(input); {
+	for start := nextPrefix(input, 0, characters); start < len(input); {
 		// A code is up to two letters or digits.
 		textStart := start + 1
 		for textStart < start+3 && textStart < len(input) {
@@ -127,54 +133,65 @@ func splitSourceCommands(input string, prefixes commandPrefixes) ([]sourceComman
 			textStart++
 		}
 		code := strings.ToUpper(input[start+1 : textStart])
-		if input[start] != prefixes.caret {
+		// A ^A@ names a font file, and is a command of its own: its @ is part
+		// of the code, whatever the delimiter is. An @ that is a prefix starts
+		// the next command.
+		if code == "A" && textStart < len(input) && input[textStart] == '@' && characters.caret != '@' && characters.tilde != '@' {
+			code, textStart = "A@", textStart+1
+		}
+		if input[start] != characters.caret {
 			code = "~" + code
 		}
-		cmd := sourceCommand{start: start, code: code, prefixes: prefixes}
+		cmd := sourceCommand{start: start, code: code, characters: characters}
 
 		switch code {
-		case "CC", "~CC", "CT", "~CT":
-			// The next byte after any line breaks is the new prefix.
+		case "CC", "~CC", "CT", "~CT", "CD", "~CD":
+			// The next byte after any line breaks is the new character.
 			at := textStart
 			for at < len(input) && (input[at] == '\r' || input[at] == '\n') {
 				at++
 			}
 			if at < len(input) {
-				if strings.HasSuffix(code, "CC") {
-					prefixes.caret = input[at]
-				} else {
-					prefixes.tilde = input[at]
+				switch strings.TrimPrefix(code, "~") {
+				case "CC":
+					characters.caret = input[at]
+				case "CT":
+					characters.tilde = input[at]
+				case "CD":
+					characters.delimiter = input[at]
 				}
 				at++
 			}
-			cmd.end = nextPrefix(input, at, prefixes)
+			cmd.end = nextPrefix(input, at, characters)
 		case "FD", "FV":
 			// Field data runs to the next caret: a tilde in it is data.
 			cmd.end = len(input)
-			if i := strings.IndexByte(input[textStart:], prefixes.caret); i >= 0 {
+			if i := strings.IndexByte(input[textStart:], characters.caret); i >= 0 {
 				cmd.end = textStart + i
 			}
 		case "BX":
 			// ^BX takes an escape character as its seventh parameter, and ~
-			// is the default one. Written after the sixth comma, the tilde in
-			// force is that parameter and starts no command.
-			cmd.end = nextPrefix(input, textStart, prefixes)
-			if cmd.end < len(input) && input[cmd.end] != prefixes.caret && input[cmd.end-1] == ',' && strings.Count(input[textStart:cmd.end], ",") == 6 {
-				cmd.end = nextPrefix(input, cmd.end+1, prefixes)
+			// is the default one. Written after the sixth delimiter, the tilde
+			// in force is that parameter and starts no command. A line break
+			// on the way is no part of a parameter.
+			cmd.end = nextPrefix(input, textStart, characters)
+			delimiter := string([]byte{characters.delimiter})
+			if params := lineBreaks.Replace(input[textStart:cmd.end]); cmd.end < len(input) && input[cmd.end] != characters.caret && strings.HasSuffix(params, delimiter) && strings.Count(params, delimiter) == 6 {
+				cmd.end = nextPrefix(input, cmd.end+1, characters)
 			}
 		case "GF":
 			// Binary data, compressed or not, can contain the prefixes, so it
 			// ends by its byte count.
 			dataEnd := textStart
-			if header, dataAt := readGraphicFieldHeader(input[textStart:], prefixes); (header.format == GraphicFieldBinary || header.format == GraphicFieldCompressed) && header.dataBytes > 0 {
+			if header, dataAt := readGraphicFieldHeader(input[textStart:], characters); (header.format == GraphicFieldBinary || header.format == GraphicFieldCompressed) && header.dataBytes > 0 {
 				dataEnd = len(input)
 				if dataStart := textStart + dataAt; header.dataBytes < len(input)-dataStart {
 					dataEnd = dataStart + header.dataBytes
 				}
 			}
-			cmd.end = nextPrefix(input, dataEnd, prefixes)
+			cmd.end = nextPrefix(input, dataEnd, characters)
 		default:
-			cmd.end = nextPrefix(input, textStart, prefixes)
+			cmd.end = nextPrefix(input, textStart, characters)
 		}
 
 		cmd.text = input[textStart:cmd.end]
@@ -192,14 +209,14 @@ func splitSourceCommands(input string, prefixes commandPrefixes) ([]sourceComman
 		commands = append(commands, cmd)
 		start = cmd.end
 	}
-	return commands, prefixes
+	return commands, characters
 }
 
 // nextPrefix returns the offset of the first caret or tilde at or after from,
 // or len(input) when there is none.
-func nextPrefix(input string, from int, prefixes commandPrefixes) int {
+func nextPrefix(input string, from int, characters commandCharacters) int {
 	for i := from; i < len(input); i++ {
-		if input[i] == prefixes.caret || input[i] == prefixes.tilde {
+		if input[i] == characters.caret || input[i] == characters.tilde {
 			return i
 		}
 	}
@@ -215,39 +232,41 @@ type graphicFieldHeader struct {
 }
 
 // readGraphicFieldHeader reads the header from text, what follows "^GF". It
-// also returns where the data starts in text. prefixes are the ones the
-// command was read with.
-func readGraphicFieldHeader(text string, prefixes commandPrefixes) (header graphicFieldHeader, dataAt int) {
+// also returns where the data starts in text. characters are the ones the
+// command was read with. The header ends at the first prefix, as the
+// parameters of every command do: only the data can hold one.
+func readGraphicFieldHeader(text string, characters commandCharacters) (header graphicFieldHeader, dataAt int) {
+	head := text[:nextPrefix(text, 0, characters)]
 	header.format = GraphicFieldASCII
 	i := 0
-	if i < len(text) && text[i] != ',' {
-		header.format = GraphicFieldFormat(upper(text[i]))
+	if i < len(head) && head[i] != characters.delimiter {
+		header.format = GraphicFieldFormat(upper(head[i]))
 		i++
 	}
-	if i < len(text) && text[i] == ',' {
+	if i < len(head) && head[i] == characters.delimiter {
 		i++
 	}
-	header.dataBytes, i = readGraphicFieldCount(text, i, prefixes)
-	if i < len(text) && text[i] == ',' {
+	header.dataBytes, i = readGraphicFieldCount(head, i, characters.delimiter)
+	if i < len(head) && head[i] == characters.delimiter {
 		i++
 	}
-	header.totalBytes, i = readGraphicFieldCount(text, i, prefixes)
-	if i < len(text) && text[i] == ',' {
+	header.totalBytes, i = readGraphicFieldCount(head, i, characters.delimiter)
+	if i < len(head) && head[i] == characters.delimiter {
 		i++
 	}
-	header.bytesPerRow, i = readGraphicFieldCount(text, i, prefixes)
+	header.bytesPerRow, i = readGraphicFieldCount(head, i, characters.delimiter)
 	if header.bytesPerRow == 0 {
 		header.bytesPerRow = 1
 	}
-	if i < len(text) && text[i] == ',' {
+	if i < len(head) && head[i] == characters.delimiter {
 		i++
 	}
 
-	// USPS Ship writes a line break between the comma and binary data. The
+	// USPS Ship writes a line break between the header and binary data. The
 	// break is not data: counted, the data would end short of the next command.
 	// The count is compared with what is left so that a huge one cannot wrap.
 	if header.format == GraphicFieldBinary && header.dataBytes > 0 {
-		for header.dataBytes < len(text)-i && (text[i] == '\r' || text[i] == '\n') && text[i+header.dataBytes] != prefixes.caret {
+		for header.dataBytes < len(text)-i && (text[i] == '\r' || text[i] == '\n') && text[i+header.dataBytes] != characters.caret {
 			i++
 		}
 	}
@@ -255,29 +274,44 @@ func readGraphicFieldHeader(text string, prefixes commandPrefixes) (header graph
 }
 
 // readGraphicFieldCount reads one number of a ^GF header, starting at i. The
-// number ends at a comma, a command prefix or a line break. It returns 0 when
-// the number is empty or invalid.
-func readGraphicFieldCount(text string, i int, prefixes commandPrefixes) (count, next int) {
+// number ends at the delimiter or a line break. It returns 0 when the number
+// is empty or invalid.
+func readGraphicFieldCount(head string, i int, delimiter byte) (count, next int) {
 	start := i
-	for i < len(text) {
-		ch := text[i]
-		if ch == ',' || ch == prefixes.caret || ch == prefixes.tilde || ch == '\r' || ch == '\n' {
+	for i < len(head) {
+		ch := head[i]
+		if ch == delimiter || ch == '\r' || ch == '\n' {
 			break
 		}
 		i++
 	}
-	return parseInt(text[start:i], 0), i
+	return parseInt(head[start:i], 0), i
 }
 
 var lineBreaks = strings.NewReplacer("\r", "", "\n", "")
 
-// splitParams splits a command's text into its comma-separated parameters.
-// Line breaks are dropped, and an empty last parameter is left out. A
-// parameter is kept as written otherwise: the reader of a number, a letter or
-// a switch drops the white space around it, and two parameters are text that
-// can hold a space (the escape character of ^BX and the ID of ^BO).
-func splitParams(text string) []string {
-	params := strings.Split(lineBreaks.Replace(text), ",")
+// parameterList returns the part of a command's text that holds its
+// parameters, which the delimiter the command was read with separates. Field
+// data, a comment, the character that ^FH, ^CC, ^CT or ^CD takes and the text
+// after ^FS are not parameters, and a ^GF has its data after its header.
+func parameterList(cmd sourceCommand) string {
+	switch cmd.code {
+	case "FD", "FV", "FX", "FH", "FS", "CC", "~CC", "CT", "~CT", "CD", "~CD":
+		return ""
+	case "GF":
+		_, dataAt := readGraphicFieldHeader(cmd.text, cmd.characters)
+		return cmd.text[:dataAt]
+	}
+	return cmd.text
+}
+
+// splitParams splits a command's parameter list at the delimiter the command
+// was read with. Line breaks are dropped, and an empty last parameter is left
+// out. A parameter is kept as written otherwise: the reader of a number, a
+// letter or a switch drops the white space around it, and two parameters are
+// text that can hold a space (the escape character of ^BX and the ID of ^BO).
+func splitParams(cmd sourceCommand) []string {
+	params := strings.Split(lineBreaks.Replace(parameterList(cmd)), string([]byte{cmd.characters.delimiter}))
 	if params[len(params)-1] == "" {
 		params = params[:len(params)-1]
 	}
@@ -299,8 +333,8 @@ type sourceField struct {
 	x, y               int          // as Field.X and Field.Y
 	font               ScalableFont // as Field.Font
 
-	prefixes     commandPrefixes // the prefixes in force at start
-	dataPrefixes commandPrefixes // the prefixes the ^FD or ^FV was read with; set only when hasData
+	characters     commandCharacters // the characters in force at start
+	dataCharacters commandCharacters // the characters the ^FD or ^FV was read with; set only when hasData
 }
 
 // sourceFields returns the fields of one ^XA...^XZ block. commands are the
@@ -328,25 +362,25 @@ func sourceFields(commands []sourceCommand, blockEnd int) []sourceField {
 	for index, cmd := range commands {
 		switch cmd.code {
 		case "CI":
-			characterSet = characterSetParam(cmd.text)
+			characterSet = characterSetParam(cmd)
 		case "CF":
 			// A ^CF changes what it names. With no height and no width it
 			// keeps both. With one of the two, the other follows it: 0.
-			params := splitParams(cmd.text)
+			params := splitParams(cmd)
 			defaultFont.Font = letterParam(params, 0, defaultFont.Font)
 			height, width := strings.TrimSpace(getParam(params, 1)), strings.TrimSpace(getParam(params, 2))
 			if height != "" || width != "" {
 				defaultFont.Height, defaultFont.Width = parseInt(height, 0), parseInt(width, 0)
 			}
 		case "FW":
-			defaultFont.Orientation = letterParam(splitParams(cmd.text), 0, defaultFont.Orientation)
+			defaultFont.Orientation = letterParam(splitParams(cmd), 0, defaultFont.Orientation)
 		}
 		if !open {
 			if !isFieldCommand(cmd.code) {
 				continue
 			}
 			open = true
-			field = sourceField{start: cmd.start, prefixes: cmd.prefixes}
+			field = sourceField{start: cmd.start, characters: cmd.characters}
 			fontCommand, blockRotation = -1, 0
 		}
 
@@ -369,7 +403,7 @@ func sourceFields(commands []sourceCommand, blockEnd int) []sourceField {
 		case strings.HasPrefix(cmd.code, "A"):
 			fontCommand = index
 		case cmd.code == "TB":
-			blockRotation = letterParam(splitParams(cmd.text), 0, Orientation(0))
+			blockRotation = letterParam(splitParams(cmd), 0, Orientation(0))
 		case cmd.code == "FD", cmd.code == "FV", cmd.code == "SN":
 			field.font = defaultFont
 			if fontCommand >= 0 {
@@ -383,7 +417,7 @@ func sourceFields(commands []sourceCommand, blockEnd int) []sourceField {
 		textStart := cmd.end - len(cmd.text)
 		switch cmd.code {
 		case "FO", "FT":
-			params := splitParams(cmd.text)
+			params := splitParams(cmd)
 			x, y := strings.TrimSpace(getParam(params, 0)), strings.TrimSpace(getParam(params, 1))
 			field.x, field.y = parseInt(x, 0), parseInt(y, 0)
 			field.typeset = cmd.code == "FT"
@@ -395,7 +429,7 @@ func sourceFields(commands []sourceCommand, blockEnd int) []sourceField {
 			field.dataStart = textStart
 			field.dataEnd = cmd.end
 			field.hexIndicator = cmd.hexIndicator
-			field.dataPrefixes = cmd.prefixes
+			field.dataCharacters = cmd.characters
 			field.characterSet = characterSet
 		case "FS":
 			// Text after ^FS was read as part of it, so the field takes it up
@@ -442,23 +476,23 @@ func isFieldCommand(code string) bool {
 
 // parser builds labels from source commands.
 type parser struct {
-	input    string
-	prefixes commandPrefixes // the prefixes in force where input starts
-	commands []sourceCommand
-	next     int    // index of the next command to build
-	label    *Label // the open ^XA block, nil outside one
-	xaIndex  int    // index of the open block's ^XA command
+	input      string
+	characters commandCharacters // the characters in force where input starts
+	commands   []sourceCommand
+	next       int    // index of the next command to build
+	label      *Label // the open ^XA block, nil outside one
+	xaIndex    int    // index of the open block's ^XA command
 	// fieldStart is where the open field's commands start in label.commands.
 	fieldStart int
 	formats    []*Label // every block read so far, drawable or not
 }
 
 // parseFormats reads every ^XA block of input, drawable or not. Each label's
-// part of the source is the whole input. prefixes are the ones in force where
-// input starts.
-func parseFormats(input string, prefixes commandPrefixes) []*Label {
-	commands, endPrefixes := splitSourceCommands(input, prefixes)
-	p := &parser{input: input, prefixes: prefixes, commands: commands}
+// part of the source is the whole input. characters are the ones in force
+// where input starts.
+func parseFormats(input string, characters commandCharacters) []*Label {
+	commands, endCharacters := splitSourceCommands(input, characters)
+	p := &parser{input: input, characters: characters, commands: commands}
 	for p.next < len(p.commands) {
 		cmd := p.commands[p.next]
 		p.next++
@@ -467,7 +501,7 @@ func parseFormats(input string, prefixes commandPrefixes) []*Label {
 
 	// A final block missing its ^XZ ends where the input ends.
 	if p.label != nil {
-		p.closeFormat(p.commands[p.xaIndex+1:], len(input), len(input), endPrefixes)
+		p.closeFormat(p.commands[p.xaIndex+1:], len(input), len(input), endCharacters)
 	}
 	return p.formats
 }
@@ -482,7 +516,7 @@ func (p *parser) parseCommand(cmd sourceCommand) {
 		return
 	case "XZ":
 		if p.label != nil {
-			p.closeFormat(p.commands[p.xaIndex+1:p.next-1], cmd.start, cmd.end, cmd.prefixes)
+			p.closeFormat(p.commands[p.xaIndex+1:p.next-1], cmd.start, cmd.end, cmd.characters)
 		}
 		return
 	}
@@ -583,9 +617,9 @@ func (p *parser) fieldDrawsNothing() bool {
 }
 
 // closeFormat ends the open block and keeps its label. inner are the block's
-// commands between ^XA and ^XZ, and xzPrefixes the prefixes in force at
+// commands between ^XA and ^XZ, and xzCharacters the characters in force at
 // xzStart.
-func (p *parser) closeFormat(inner []sourceCommand, xzStart, xzEnd int, xzPrefixes commandPrefixes) {
+func (p *parser) closeFormat(inner []sourceCommand, xzStart, xzEnd int, xzCharacters commandCharacters) {
 	p.label.parsed = &parsedSource{
 		text:      p.input,
 		partEnd:   len(p.input),
@@ -595,8 +629,8 @@ func (p *parser) closeFormat(inner []sourceCommand, xzStart, xzEnd int, xzPrefix
 		xzStart:   xzStart,
 		xzEnd:     xzEnd,
 
-		partPrefixes: p.prefixes,
-		xzPrefixes:   xzPrefixes,
+		partCharacters: p.characters,
+		xzCharacters:   xzCharacters,
 	}
 	p.formats = append(p.formats, p.label)
 	p.label = nil
@@ -650,14 +684,14 @@ func upper(c byte) byte {
 // Command parsers
 
 func (p *parser) parseFieldOrigin(cmd sourceCommand) {
-	params := splitParams(cmd.text)
+	params := splitParams(cmd)
 	x := parseInt(getParam(params, 0), 0)
 	y := parseInt(getParam(params, 1), 0)
 	p.label.Add(NewFieldOrigin(x, y).WithJustification(fieldJustifyParam(getParam(params, 2))))
 }
 
 func (p *parser) parseFieldTypeset(cmd sourceCommand) {
-	params := splitParams(cmd.text)
+	params := splitParams(cmd)
 	x := parseInt(getParam(params, 0), 0)
 	y := parseInt(getParam(params, 1), 0)
 	p.label.Add(NewFieldTypeset(x, y).WithJustification(fieldJustifyParam(getParam(params, 2))))
@@ -672,7 +706,7 @@ func fieldJustifyParam(z string) Justification {
 }
 
 func (p *parser) parseFieldDirection(cmd sourceCommand) {
-	params := splitParams(cmd.text)
+	params := splitParams(cmd)
 	orient := letterParam(params, 0, OrientationNormal)
 	p.label.Add(NewFieldDirection(orient))
 }
@@ -703,7 +737,7 @@ func fieldData(cmd sourceCommand) string {
 }
 
 func (p *parser) parsePrintQuantity(cmd sourceCommand) {
-	params := splitParams(cmd.text)
+	params := splitParams(cmd)
 	quantity := parseInt(getParam(params, 0), 1)
 	if quantity < 1 {
 		quantity = 1
@@ -716,14 +750,11 @@ func (p *parser) parsePrintQuantity(cmd sourceCommand) {
 // font, and ^A0,30 no orientation. A ^A@ names a font file, and its font
 // reads as '@'. A height or a width that the command does not give is 0.
 func scalableFont(cmd sourceCommand, defaultFont Font, orientation Orientation) ScalableFont {
-	font, text := defaultFont, cmd.text
-	switch {
-	case len(cmd.code) > 1:
+	font := defaultFont
+	if len(cmd.code) > 1 {
 		font = Font(cmd.code[1])
-	case strings.HasPrefix(text, "@"):
-		font, text = '@', text[1:]
 	}
-	params := splitParams(text)
+	params := splitParams(cmd)
 	return ScalableFont{
 		Font:        font,
 		Orientation: letterParam(params, 0, orientation),
@@ -775,7 +806,7 @@ func (p *parser) parseScalableFont(cmd sourceCommand) {
 }
 
 func (p *parser) parseChangeFont(cmd sourceCommand) {
-	params := splitParams(cmd.text)
+	params := splitParams(cmd)
 	font := letterParam(params, 0, Font0)
 	height := parseInt(getParam(params, 1), 30)
 	width := parseInt(getParam(params, 2), 0)
@@ -784,7 +815,7 @@ func (p *parser) parseChangeFont(cmd sourceCommand) {
 }
 
 func (p *parser) parseFieldBlock(cmd sourceCommand) {
-	params := splitParams(cmd.text)
+	params := splitParams(cmd)
 	width := parseInt(getParam(params, 0), 0)
 	maxLines := parseInt(getParam(params, 1), 1)
 	lineSpacing := parseInt(getParam(params, 2), 0)
@@ -800,7 +831,7 @@ func (p *parser) parseFieldBlock(cmd sourceCommand) {
 }
 
 func (p *parser) parseTextBlock(cmd sourceCommand) {
-	params := splitParams(cmd.text)
+	params := splitParams(cmd)
 	orient := letterParam(params, 0, Orientation(0))
 	width := parseInt(getParam(params, 1), 0)
 	height := parseInt(getParam(params, 2), 0)
@@ -808,7 +839,7 @@ func (p *parser) parseTextBlock(cmd sourceCommand) {
 }
 
 func (p *parser) parseBarcodeDefault(cmd sourceCommand) {
-	params := splitParams(cmd.text)
+	params := splitParams(cmd)
 	moduleWidth := parseInt(getParam(params, 0), 2)
 	ratio := parseFloat(getParam(params, 1), 3.0)
 	height := parseInt(getParam(params, 2), 10)
@@ -841,7 +872,7 @@ func (p *parser) readBarcodeFieldData() (data string, ok bool) {
 }
 
 func (p *parser) parseBarcodeCode128(cmd sourceCommand) {
-	params := splitParams(cmd.text)
+	params := splitParams(cmd)
 	orient := letterParam(params, 0, OrientationNormal)
 	height := parseInt(getParam(params, 1), 0) // 0 means use ^BY height
 	printInterp := letterParam(params, 2, 'Y') != 'N'
@@ -868,7 +899,7 @@ func (p *parser) parseBarcodeQR(cmd sourceCommand) {
 	// Format: ^BQa,b,c where a=orientation, b=model (1-2), c=magnification (1-10)
 	// Data format: ^FD[error_correction][mode],[data]^FS
 	// e.g., ^FDMA,HelloWorld^FS means Medium error correction, Auto mode, data "HelloWorld"
-	params := splitParams(cmd.text)
+	params := splitParams(cmd)
 	orient := letterParam(params, 0, OrientationNormal)
 	model := QRCodeModel(parseInt(getParam(params, 1), 2))
 	magnification := parseInt(getParam(params, 2), 3)
@@ -918,7 +949,7 @@ func (p *parser) parseBarcodeDataMatrix(cmd sourceCommand) {
 	// Format: ^BXa,b,c,d,e,f,g,h where:
 	// a=orientation, b=height (module size), c=quality level,
 	// d=columns, e=rows, f=format ID, g=escape char, h=aspect ratio
-	params := splitParams(cmd.text)
+	params := splitParams(cmd)
 
 	orient := letterParam(params, 0, OrientationNormal)
 	height := parseInt(getParam(params, 1), 3)         // Default module size 3
@@ -952,7 +983,7 @@ func (p *parser) parseBarcodePDF417(cmd sourceCommand) {
 	// Format: ^B7o,h,s,c,r,t where:
 	// o=orientation, h=height, s=security level (0-8),
 	// c=data columns (1-30), r=rows (3-90), t=truncate (Y/N)
-	params := splitParams(cmd.text)
+	params := splitParams(cmd)
 
 	orient := letterParam(params, 0, OrientationNormal)
 	height := parseInt(getParam(params, 1), 50)       // Default height
@@ -982,7 +1013,7 @@ func (p *parser) parseBarcodeAztec(cmd sourceCommand) {
 	// Format: ^BOa,b,c,d,e,f,g where:
 	// a=orientation, b=magnification (1-10), c=extended channel (Y/N),
 	// d=error correction/size, e=menu symbol (Y/N), f=symbols for append, g=ID
-	params := splitParams(cmd.text)
+	params := splitParams(cmd)
 
 	orient := letterParam(params, 0, OrientationNormal)
 	magnification := parseInt(getParam(params, 1), 2)   // Default magnification 2
@@ -1008,7 +1039,7 @@ func (p *parser) parseBarcodeAztec(cmd sourceCommand) {
 func (p *parser) parseMaxiCode(cmd sourceCommand) {
 	// ^BD command for MaxiCode 2D barcode
 	// Format: ^BDm,n,t where m=mode (2-6), n=symbol number, t=total symbols
-	params := splitParams(cmd.text)
+	params := splitParams(cmd)
 	mode := MaxiCodeMode(parseInt(getParam(params, 0), 2))
 	symbolNumber := parseInt(getParam(params, 1), 1)
 	symbolCount := parseInt(getParam(params, 2), 1)
@@ -1051,10 +1082,10 @@ func decodeHexEscapes(data string, indicator byte) string {
 // is written under a ^FH with the given indicator. Each byte that
 // needsHexEscape names, and the indicator itself, becomes the indicator and
 // two hex digits.
-func encodeHexEscapes(data string, indicator byte, prefixes commandPrefixes) string {
+func encodeHexEscapes(data string, indicator byte, characters commandCharacters) string {
 	var escaped strings.Builder
 	for i := 0; i < len(data); i++ {
-		if needsHexEscape(data[i], prefixes) || data[i] == indicator {
+		if needsHexEscape(data[i], characters) || data[i] == indicator {
 			escaped.WriteByte(indicator)
 			escaped.WriteByte(hexDigits[data[i]>>4])
 			escaped.WriteByte(hexDigits[data[i]&0x0F])
@@ -1068,12 +1099,12 @@ func encodeHexEscapes(data string, indicator byte, prefixes commandPrefixes) str
 // needsHexEscape reports whether field data cannot hold b as it is: b is a
 // control character, or the caret or the tilde in force. Zebra's guide allows
 // field data "any printable character except those used as command prefixes".
-func needsHexEscape(b byte, prefixes commandPrefixes) bool {
-	return b < 0x20 || b == 0x7f || b == prefixes.caret || b == prefixes.tilde
+func needsHexEscape(b byte, characters commandCharacters) bool {
+	return b < 0x20 || b == 0x7f || b == characters.caret || b == characters.tilde
 }
 
 func (p *parser) parseGraphicBox(cmd sourceCommand) {
-	params := splitParams(cmd.text)
+	params := splitParams(cmd)
 	width := parseInt(getParam(params, 0), 1)
 	height := parseInt(getParam(params, 1), 1)
 	thickness := parseInt(getParam(params, 2), 1)
@@ -1087,7 +1118,7 @@ func (p *parser) parseGraphicBox(cmd sourceCommand) {
 }
 
 func (p *parser) parseGraphicCircle(cmd sourceCommand) {
-	params := splitParams(cmd.text)
+	params := splitParams(cmd)
 	diameter := parseInt(getParam(params, 0), 1)
 	thickness := parseInt(getParam(params, 1), 1)
 	lineColor := letterParam(params, 2, LineColorBlack)
@@ -1097,7 +1128,7 @@ func (p *parser) parseGraphicCircle(cmd sourceCommand) {
 }
 
 func (p *parser) parseGraphicDiagonalLine(cmd sourceCommand) {
-	params := splitParams(cmd.text)
+	params := splitParams(cmd)
 	width := parseInt(getParam(params, 0), 1)
 	height := parseInt(getParam(params, 1), 1)
 	thickness := parseInt(getParam(params, 2), 1)
@@ -1111,7 +1142,7 @@ func (p *parser) parseGraphicDiagonalLine(cmd sourceCommand) {
 }
 
 func (p *parser) parseGraphicEllipse(cmd sourceCommand) {
-	params := splitParams(cmd.text)
+	params := splitParams(cmd)
 	width := parseInt(getParam(params, 0), 1)
 	height := parseInt(getParam(params, 1), 1)
 	thickness := parseInt(getParam(params, 2), 1)
@@ -1125,7 +1156,7 @@ func (p *parser) parseGraphicField(cmd sourceCommand) {
 	// The header reads the same from the command's own text as it did from
 	// the rest of the input when the command was split off: the text holds
 	// all of the command's data.
-	header, dataAt := readGraphicFieldHeader(cmd.text, cmd.prefixes)
+	header, dataAt := readGraphicFieldHeader(cmd.text, cmd.characters)
 	data := cmd.text[dataAt:]
 
 	switch header.format {
@@ -1354,14 +1385,14 @@ func decompressGraphicFieldASCII(data string, bytesPerRow int) string {
 }
 
 func (p *parser) parsePrintOrientation(cmd sourceCommand) {
-	params := splitParams(cmd.text)
+	params := splitParams(cmd)
 	if orient := letterParam(params, 0, PrintOrientation(0)); orient != 0 {
 		p.label.SetPrintOrientation(orient)
 	}
 }
 
 func (p *parser) parsePrintWidth(cmd sourceCommand) {
-	params := splitParams(cmd.text)
+	params := splitParams(cmd)
 	width := parseInt(getParam(params, 0), 0)
 	if width > 0 {
 		p.label.SetSizeDots(width, p.label.Height())
@@ -1369,7 +1400,7 @@ func (p *parser) parsePrintWidth(cmd sourceCommand) {
 }
 
 func (p *parser) parseLabelLength(cmd sourceCommand) {
-	params := splitParams(cmd.text)
+	params := splitParams(cmd)
 	length := parseInt(getParam(params, 0), 0)
 	if length > 0 {
 		p.label.SetSizeDots(p.label.Width(), length)
@@ -1377,20 +1408,20 @@ func (p *parser) parseLabelLength(cmd sourceCommand) {
 }
 
 func (p *parser) parseLabelHome(cmd sourceCommand) {
-	params := splitParams(cmd.text)
+	params := splitParams(cmd)
 	x := parseInt(getParam(params, 0), 0)
 	y := parseInt(getParam(params, 1), 0)
 	p.label.SetHomeDots(x, y)
 }
 
 func (p *parser) parseCharacterSet(cmd sourceCommand) {
-	p.label.Add(NewCharacterSet(characterSetParam(cmd.text)))
+	p.label.Add(NewCharacterSet(characterSetParam(cmd)))
 }
 
 // characterSetParam returns the set a ^CI command selects: its first
 // parameter, or 0 when it has none.
-func characterSetParam(text string) int {
-	return parseInt(getParam(splitParams(text), 0), 0)
+func characterSetParam(cmd sourceCommand) int {
+	return parseInt(getParam(splitParams(cmd), 0), 0)
 }
 
 func (p *parser) parseComment(cmd sourceCommand) {

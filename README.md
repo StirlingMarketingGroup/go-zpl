@@ -309,7 +309,6 @@ The renderer does not draw every command below yet. The known gaps:
 - Some parameters change nothing, such as the corner rounding of a box (`^GB`) and the hanging indent of a field block (`^FB`). [#71](https://github.com/StirlingMarketingGroup/go-zpl/issues/71) lists them.
 - The label home (`^LH`) does not move a field that has no `^FO` and no `^FT` ([#69](https://github.com/StirlingMarketingGroup/go-zpl/issues/69)).
 - A `^FT` that leaves a coordinate out is drawn with that coordinate at 0, not after the field before it ([#88](https://github.com/StirlingMarketingGroup/go-zpl/issues/88)).
-- `^CD` is not read: a label that changes the parameter delimiter is drawn wrongly ([#63](https://github.com/StirlingMarketingGroup/go-zpl/issues/63)).
 - `^MU` is not read: a label written in inches or millimetres is drawn as if its numbers were dots ([#91](https://github.com/StirlingMarketingGroup/go-zpl/issues/91)).
 - Text is read as code page 850 under `^CI0` to `^CI13`, as Windows-1252 under `^CI27` and as UTF-8 under every other set. The replaced characters of sets 0 to 12, the other code pages, and a `^CI` set before the label are not read ([#79](https://github.com/StirlingMarketingGroup/go-zpl/issues/79)).
 - `^POI` does not turn the image: the label is drawn the right way up.
@@ -317,6 +316,7 @@ The renderer does not draw every command below yet. The known gaps:
 ### Label Control
 - `^XA` / `^XZ` - Start/end format
 - `^CC` / `~CC`, `^CT` / `~CT` - Change the caret and the tilde, the characters a command starts with (read when parsing; a built label always writes `^` and `~`)
+- `^CD` / `~CD` - Change the delimiter, the character that separates a command's parameters (read when parsing; a built label always writes `,`)
 - `^PW` - Print width
 - `^LL` - Label length
 - `^LH` - Label home

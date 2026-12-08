@@ -59,7 +59,7 @@ const (
 
 // BarcodeCode128 represents a ^BC command for Code 128 barcodes.
 type BarcodeCode128 struct {
-	Orientation         Orientation // The renderer draws every Code 128 barcode upright
+	Orientation         Orientation // 0 follows the field direction (^FW)
 	Height              int         // Bar height in dots; 0 uses the ^BY height
 	PrintInterpretation bool        // Print human-readable text below
 	InterpretationAbove bool        // Print text above barcode
@@ -121,7 +121,7 @@ func (b *BarcodeCode128) ZPL() string {
 	if b.CheckDigit {
 		checkDigit = 'Y'
 	}
-	return fmt.Sprintf("^BC%c,%d,%c,%c,%c,%c",
+	return fmt.Sprintf("^BC%s,%d,%c,%c,%c,%c",
 		b.Orientation, b.Height, printInterp, interpAbove, checkDigit, b.Mode) + fieldDataZPL(b.Data)
 }
 
@@ -187,7 +187,7 @@ func (b *BarcodeCode39) ZPL() string {
 	if b.InterpretationAbove {
 		interpAbove = 'Y'
 	}
-	return fmt.Sprintf("^B3%c,%c,%d,%c,%c",
+	return fmt.Sprintf("^B3%s,%c,%d,%c,%c",
 		b.Orientation, checkDigit, b.Height, printInterp, interpAbove) + fieldDataZPL(b.Data)
 }
 
@@ -219,6 +219,7 @@ const (
 
 // BarcodeQR represents a ^BQ command for QR codes.
 type BarcodeQR struct {
+	// The renderer does not turn a QR code: Zebra's guide gives ^BQ only normal.
 	Orientation         Orientation
 	Model               QRCodeModel
 	MagnificationFactor int // 1-10: the size of one module in dots
@@ -272,7 +273,7 @@ func (b *BarcodeQR) ZPL() string {
 	}
 	// ^BQo,m,s - o=orientation, m=model, s=magnification
 	// ^FD error correction, data input, a comma, data
-	return fmt.Sprintf("^BQ%c,%d,%d",
+	return fmt.Sprintf("^BQ%s,%d,%d",
 		b.Orientation, b.Model, b.MagnificationFactor) + fieldDataZPL(fmt.Sprintf("%c%c,%s", b.ErrorCorrection, dataInput, b.Data))
 }
 
@@ -337,7 +338,7 @@ func (b *BarcodeDataMatrix) WithRectangular() *BarcodeDataMatrix {
 
 // ZPL returns the ZPL representation.
 func (b *BarcodeDataMatrix) ZPL() string {
-	return fmt.Sprintf("^BX%c,%d,%d,%d,%d,%d,%c,%d",
+	return fmt.Sprintf("^BX%s,%d,%d,%d,%d,%d,%c,%d",
 		b.Orientation, b.Height, b.QualityLevel, b.Columns, b.Rows,
 		b.FormatID, b.EscapeChar, b.AspectRatio) + fieldDataZPL(b.Data)
 }
@@ -408,7 +409,7 @@ func (b *BarcodePDF417) ZPL() string {
 	if b.Truncate {
 		truncate = 'Y'
 	}
-	return fmt.Sprintf("^B7%c,%d,%d,%d,%d,%c",
+	return fmt.Sprintf("^B7%s,%d,%d,%d,%d,%c",
 		b.Orientation, b.Height, b.SecurityLevel, b.DataColumns, b.Rows, truncate) + fieldDataZPL(b.Data)
 }
 
@@ -480,7 +481,7 @@ func (b *BarcodeAztec) ZPL() string {
 	if b.MenuSymbol {
 		menu = 'Y'
 	}
-	return fmt.Sprintf("^BO%c,%d,%c,%d,%c,%d,%s",
+	return fmt.Sprintf("^BO%s,%d,%c,%d,%c,%d,%s",
 		b.Orientation, b.Magnification, ecic, b.ErrorCorrection, menu, b.SymbolCount, b.SymbolID) + fieldDataZPL(b.Data)
 }
 
@@ -534,7 +535,7 @@ func (b *BarcodeEAN13) ZPL() string {
 	if b.InterpretationAbove {
 		interpAbove = 'Y'
 	}
-	return fmt.Sprintf("^BE%c,%d,%c,%c",
+	return fmt.Sprintf("^BE%s,%d,%c,%c",
 		b.Orientation, b.Height, printInterp, interpAbove) + fieldDataZPL(b.Data)
 }
 
@@ -600,7 +601,7 @@ func (b *BarcodeUPCA) ZPL() string {
 	if !b.CheckDigit {
 		checkDigit = 'N'
 	}
-	return fmt.Sprintf("^BU%c,%d,%c,%c,%c",
+	return fmt.Sprintf("^BU%s,%d,%c,%c,%c",
 		b.Orientation, b.Height, printInterp, interpAbove, checkDigit) + fieldDataZPL(b.Data)
 }
 
@@ -666,7 +667,7 @@ func (b *BarcodeInterleaved2of5) ZPL() string {
 	if b.InterpretationAbove {
 		interpAbove = 'Y'
 	}
-	return fmt.Sprintf("^B2%c,%d,%c,%c,%c",
+	return fmt.Sprintf("^B2%s,%d,%c,%c,%c",
 		b.Orientation, b.Height, printInterp, interpAbove, checkDigit) + fieldDataZPL(b.Data)
 }
 

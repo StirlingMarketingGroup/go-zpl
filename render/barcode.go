@@ -1,8 +1,11 @@
 package render
 
 import (
-	"image/color"
+	"image"
+	"image/draw"
 	"strings"
+
+	"golang.org/x/image/font"
 
 	zpl "github.com/StirlingMarketingGroup/go-zpl"
 )
@@ -498,6 +501,72 @@ func encodeCode128WithEscapes(data string) []int {
 	return append(values, sum%103)
 }
 
+// A turn places the parts of an upright barcode on the label: each part is
+// turned by orient about 0,0, and then moved by offset.
+type turn struct {
+	orient zpl.Orientation
+	offset image.Point
+}
+
+// point returns p turned about 0,0.
+func (t turn) point(p image.Point) image.Point {
+	switch t.orient {
+	case zpl.OrientationRotated90:
+		return image.Pt(-p.Y, p.X)
+	case zpl.OrientationRotated180:
+		return image.Pt(-p.X, -p.Y)
+	case zpl.OrientationRotated270:
+		return image.Pt(p.Y, -p.X)
+	}
+	return p
+}
+
+// rect returns the box of the label that r, a box of the upright barcode,
+// prints in.
+func (t turn) rect(r image.Rectangle) image.Rectangle {
+	return image.Rectangle{Min: t.point(r.Min), Max: t.point(r.Max)}.Canon().Add(t.offset)
+}
+
+// barcodeTurn returns how a barcode's field turns it. bars is where the
+// upright barcode's bars are. own is the orientation that the barcode's
+// command names. When it names none, the barcode follows the field direction
+// (^FW).
+//
+// ^FO positions the top left corner of the turned bars. ^FT positions the
+// left end of the bars' base, a point that turns with the barcode.
+func (c *canvas) barcodeTurn(bars image.Rectangle, own zpl.Orientation) turn {
+	t := turn{orient: own}
+	if t.orient == 0 {
+		t.orient = c.defaultFont.Orientation
+	}
+
+	// With no offset yet, t turns about 0,0. The offset brings the point
+	// that the field positions to the field's position.
+	positioned := t.rect(bars).Min
+	if c.useBaseline {
+		positioned = t.point(image.Pt(bars.Min.X, bars.Max.Y))
+	}
+	t.offset = image.Pt(c.curX, c.curY).Sub(positioned)
+	return t
+}
+
+// drawSymbol draws a 2D barcode at the field's position, turned as its field
+// is. symbol is the barcode as it prints upright.
+func (c *canvas) drawSymbol(symbol image.Image, own zpl.Orientation) {
+	t := c.barcodeTurn(symbol.Bounds(), own)
+
+	turned := symbol
+	switch t.orient {
+	case zpl.OrientationRotated90:
+		turned = rotateImage90CW(symbol)
+	case zpl.OrientationRotated180:
+		turned = rotateImage180(symbol)
+	case zpl.OrientationRotated270:
+		turned = rotateImage270CW(symbol)
+	}
+	draw.Draw(c.img, t.rect(symbol.Bounds()), turned, turned.Bounds().Min, draw.Over)
+}
+
 // drawBarcode128 renders a Code 128 barcode on the canvas
 func (c *canvas) drawBarcode128(bc *zpl.BarcodeCode128, moduleWidth int) {
 	if bc.Data == "" {
@@ -551,8 +620,6 @@ func (c *canvas) drawBarcode128(bc *zpl.BarcodeCode128, moduleWidth int) {
 		totalModules += w
 	}
 
-	x := c.curX
-	y := c.curY
 	height := bc.Height
 	if height == 0 {
 		height = c.barcodeHeight // Use ^BY height
@@ -561,21 +628,22 @@ func (c *canvas) drawBarcode128(bc *zpl.BarcodeCode128, moduleWidth int) {
 		height = 100 // Default height
 	}
 
-	col := color.RGBA{0, 0, 0, 255}
+	// The barcode is laid out upright, from the top left corner of its bars,
+	// and each part is turned as it is drawn. A bar is filled straight onto
+	// the label, which cuts it off at the edge: a barcode larger than the
+	// label costs no more than one that fits.
+	t := c.barcodeTurn(image.Rect(0, 0, totalModules*moduleWidth, height), bc.Orientation)
 
 	// Draw each symbol
-	currentX := x
+	currentX := 0
 	for _, v := range values {
 		pattern := code128Patterns[v]
 		isBar := true
 		for _, width := range pattern {
 			if isBar {
 				// Draw bar
-				for dx := 0; dx < width*moduleWidth; dx++ {
-					for dy := 0; dy < height; dy++ {
-						c.img.Set(currentX+dx, y+dy, col)
-					}
-				}
+				bar := image.Rect(currentX, 0, currentX+width*moduleWidth, height)
+				draw.Draw(c.img, t.rect(bar), image.Black, image.Point{}, draw.Src)
 			}
 			currentX += width * moduleWidth
 			isBar = !isBar
@@ -586,11 +654,8 @@ func (c *canvas) drawBarcode128(bc *zpl.BarcodeCode128, moduleWidth int) {
 	isBar := true
 	for _, width := range code128Stop {
 		if isBar {
-			for dx := 0; dx < width*moduleWidth; dx++ {
-				for dy := 0; dy < height; dy++ {
-					c.img.Set(currentX+dx, y+dy, col)
-				}
-			}
+			bar := image.Rect(currentX, 0, currentX+width*moduleWidth, height)
+			draw.Draw(c.img, t.rect(bar), image.Black, image.Point{}, draw.Src)
 		}
 		currentX += width * moduleWidth
 		isBar = !isBar
@@ -601,25 +666,32 @@ func (c *canvas) drawBarcode128(bc *zpl.BarcodeCode128, moduleWidth int) {
 		// Calculate barcode width for centering
 		barcodeWidth := totalModules * moduleWidth
 
-		textY := y + height + 5
+		textY := height + 5
 		if bc.InterpretationAbove {
-			textY = y - 25
+			textY = -25
 		}
 
-		// Use a font size proportional to barcode width (approx 1/4 of barcode height, capped)
+		// The line is a sixth of the bar height high, from 18 to 40 dots.
 		textHeight := max(height/6, 18)
 		if textHeight > 40 {
 			textHeight = 40
 		}
 		textWidth := textHeight
 
-		// Calculate text width to center it
+		// An estimate of the text's width centers the line
 		textLen := len(bc.Data)
 		estimatedTextWidth := textLen * textWidth * 6 / 10 // Approximate character width
 
 		// Center the text under the barcode
-		textX := x + (barcodeWidth-estimatedTextWidth)/2
-		c.fontMgr.drawText(c.img, bc.Data, textX, textY, zpl.FontA, textHeight, textWidth, zpl.OrientationNormal, false, false)
+		textX := (barcodeWidth - estimatedTextWidth) / 2
+
+		// The line turns with the bars. Its box is the one that its text is
+		// drawn in: as wide as the text's advance, and as high as its font.
+		if face, err := c.fontMgr.getFace(zpl.FontA, textHeight); err == nil {
+			line := image.Rect(textX, textY, textX+font.MeasureString(face, bc.Data).Round(), textY+textHeight)
+			at := t.rect(line).Min
+			c.fontMgr.drawText(c.img, bc.Data, at.X, at.Y, zpl.FontA, textHeight, textWidth, t.orient, false, false)
+		}
 	}
 }
 

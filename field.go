@@ -234,11 +234,7 @@ func (t *TextBlock) WithOrientation(o Orientation) *TextBlock {
 
 // ZPL returns the ZPL representation.
 func (t *TextBlock) ZPL() string {
-	orient := ""
-	if t.Orientation != 0 {
-		orient = string(t.Orientation)
-	}
-	return fmt.Sprintf("^TB%s,%d,%d", orient, t.Width, t.Height)
+	return fmt.Sprintf("^TB%s,%d,%d", t.Orientation, t.Width, t.Height)
 }
 
 // WriteTo writes the ZPL to the writer.

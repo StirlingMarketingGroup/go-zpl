@@ -2,7 +2,6 @@ package render
 
 import (
 	"image"
-	"image/draw"
 
 	xdraw "golang.org/x/image/draw"
 
@@ -60,25 +59,5 @@ func (c *canvas) drawPDF417WithModuleWidth(bc *zpl.BarcodePDF417, moduleWidth in
 	scaledImg := image.NewRGBA(image.Rect(0, 0, targetWidth, targetHeight))
 	xdraw.NearestNeighbor.Scale(scaledImg, scaledImg.Bounds(), code, code.Bounds(), xdraw.Over, nil)
 
-	// Get the scaled image
-	pdfImg := scaledImg
-
-	// Handle orientation by rotating the image if needed
-	var finalImg image.Image = pdfImg
-	switch bc.Orientation {
-	case zpl.OrientationRotated90:
-		finalImg = rotateImage90CW(pdfImg)
-	case zpl.OrientationRotated180:
-		finalImg = rotateImage180(pdfImg)
-	case zpl.OrientationRotated270:
-		finalImg = rotateImage270CW(pdfImg)
-	}
-
-	// Draw onto canvas at current position
-	x := c.curX
-	y := c.curY
-	srcBounds := finalImg.Bounds()
-	// Use srcBounds.Min as source point - the scaled image may have non-zero origin
-	draw.Draw(c.img, image.Rect(x, y, x+srcBounds.Dx(), y+srcBounds.Dy()),
-		finalImg, srcBounds.Min, draw.Over)
+	c.drawSymbol(scaledImg, bc.Orientation)
 }

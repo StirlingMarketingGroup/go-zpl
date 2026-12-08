@@ -1,9 +1,6 @@
 package render
 
 import (
-	"image"
-	"image/draw"
-
 	"github.com/boombuler/barcode"
 	"github.com/boombuler/barcode/aztec"
 
@@ -52,20 +49,5 @@ func (c *canvas) drawAztec(bc *zpl.BarcodeAztec) {
 		return
 	}
 
-	// Handle orientation by rotating the image if needed
-	var finalImg image.Image = az
-	switch bc.Orientation {
-	case zpl.OrientationRotated90:
-		finalImg = rotateImage90CW(az)
-	case zpl.OrientationRotated180:
-		finalImg = rotateImage180(az)
-	case zpl.OrientationRotated270:
-		finalImg = rotateImage270CW(az)
-	}
-
-	// Draw onto canvas at current position
-	x := c.curX
-	y := c.curY
-	draw.Draw(c.img, image.Rect(x, y, x+finalImg.Bounds().Dx(), y+finalImg.Bounds().Dy()),
-		finalImg, image.Point{0, 0}, draw.Over)
+	c.drawSymbol(az, bc.Orientation)
 }

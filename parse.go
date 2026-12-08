@@ -895,7 +895,7 @@ func (p *parser) readBarcodeFieldData() (data string, ok bool) {
 
 func (p *parser) parseBarcodeCode128(cmd sourceCommand) {
 	params := splitParams(cmd)
-	orient := letterParam(params, 0, OrientationNormal)
+	orient := letterParam(params, 0, Orientation(0))
 	height := parseInt(getParam(params, 1), 0) // 0 means use ^BY height
 	printInterp := letterParam(params, 2, 'Y') != 'N'
 	interpAbove := letterParam(params, 3, 'N') == 'Y'
@@ -973,7 +973,7 @@ func (p *parser) parseBarcodeDataMatrix(cmd sourceCommand) {
 	// d=columns, e=rows, f=format ID, g=escape char, h=aspect ratio
 	params := splitParams(cmd)
 
-	orient := letterParam(params, 0, OrientationNormal)
+	orient := letterParam(params, 0, Orientation(0))
 	height := parseInt(getParam(params, 1), 3)         // Default module size 3
 	qualityLevel := parseInt(getParam(params, 2), 200) // Default quality 200
 	columns := parseInt(getParam(params, 3), 0)        // Auto
@@ -1007,7 +1007,7 @@ func (p *parser) parseBarcodePDF417(cmd sourceCommand) {
 	// c=data columns (1-30), r=rows (3-90), t=truncate (Y/N)
 	params := splitParams(cmd)
 
-	orient := letterParam(params, 0, OrientationNormal)
+	orient := letterParam(params, 0, Orientation(0))
 	height := parseInt(getParam(params, 1), 50)       // Default height
 	securityLevel := parseInt(getParam(params, 2), 0) // Default security 0
 	dataColumns := parseInt(getParam(params, 3), 0)   // Auto
@@ -1037,7 +1037,7 @@ func (p *parser) parseBarcodeAztec(cmd sourceCommand) {
 	// d=error correction/size, e=menu symbol (Y/N), f=symbols for append, g=ID
 	params := splitParams(cmd)
 
-	orient := letterParam(params, 0, OrientationNormal)
+	orient := letterParam(params, 0, Orientation(0))
 	magnification := parseInt(getParam(params, 1), 2)   // Default magnification 2
 	ecic := letterParam(params, 2, 'N') == 'Y'          // Extended channel interpretation
 	errorCorrection := parseInt(getParam(params, 3), 0) // Default auto

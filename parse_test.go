@@ -129,6 +129,41 @@ func TestParseLowerCaseGraphicFormat(t *testing.T) {
 	}
 }
 
+// A barcode that names no orientation keeps none, so that it follows ^FW,
+// and one that names an orientation keeps that one. Each label here generates
+// its barcode command as want, and that ZPL parses to the same commands. A
+// QR code that names none is upright: ^FW does not turn it.
+func TestParseBarcodeOrientation(t *testing.T) {
+	tests := []struct {
+		command string
+		want    string
+	}{
+		{"^BC,50", "^BC,50,"},
+		{"^BCN,50", "^BCN,50,"},
+		{"^BCR,50", "^BCR,50,"},
+		{"^BCI,50", "^BCI,50,"},
+		{"^BCB,50", "^BCB,50,"},
+		{"^BX,4,200", "^BX,4,200,"},
+		{"^BXR,4,200", "^BXR,4,200,"},
+		{"^B7,5,2", "^B7,5,2,"},
+		{"^B7I,5,2", "^B7I,5,2,"},
+		{"^BO,4", "^BO,4,"},
+		{"^BOB,4", "^BOB,4,"},
+		{"^BQ,2,4", "^BQN,2,4"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.command, func(t *testing.T) {
+			got := mustParse(t, "^XA^FO0,0"+tt.command+"^FD1^FS^XZ").generatedZPL()
+			if !strings.Contains(got, tt.want) {
+				t.Errorf("parsed label generates %q, want it to hold %q", got, tt.want)
+			}
+			if again := mustParse(t, got).generatedZPL(); again != got {
+				t.Errorf("%q parses to a label that generates %q", got, again)
+			}
+		})
+	}
+}
+
 // A letter parameter reads the same in either case: each label here parses
 // to what its upper-case form parses to.
 func TestParseLetterParams(t *testing.T) {

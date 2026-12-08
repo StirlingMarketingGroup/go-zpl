@@ -75,13 +75,23 @@ func decodeMaxiCode(t *testing.T, img image.Image) []byte {
 }
 
 func TestMaxiCodeMode2RoundTrip(t *testing.T) {
-	// UPS Mode 2 MaxiCode with valid US data from a real shipping label.
-	// Primary prefix: service(086) + country(840) + postal(327920000)
+	// UPS Mode 2 MaxiCode in the US layout. All of the data is made up.
+	// Primary prefix: service(003) + country(840) + postal(123456789)
 	// The encoding library should receive: [)>\x1e01\x1d96{postal}\x1d{country}\x1d{service}\x1d{tracking}...
-	zplCode := "^XA^FO0,0^BD2^FH_^FD086840327920000" +
-		"[)>_1E01_1D961Z95861181_1DUPSN_1D3F141E" +
-		"_1E07MEE_1CX81M153YT\"*\"ELLG\"" +
-		"_1C/E'Z.)0UZLZ'\"'ZF#Z%H(J_0D_1E_04^FS^XZ"
+	//
+	// The 07 section is 45 characters long, counting the CR that ends it.
+	// With it the secondary message takes 84 codewords, all that a Mode 2
+	// symbol holds: 81 characters and one shift each for "[", ">" and EOT.
+	// The Mode 4 fallback cannot hold this data, so the test fails if the
+	// encoder leaves Mode 2.
+	//
+	// The section holds every digit and punctuation mark of Code Set A, a
+	// space, FS, GS and CR. It has no run of nine digits: the encoder packs
+	// such a run into six codewords, and the symbol would no longer be full.
+	zplCode := "^XA^FO0,0^BD2^FH_^FD003840123456789" +
+		"[)>_1E01_1D961Z98765432_1DUPSN_1DXYZ789" +
+		"_1E07ALL_1CMADE_1DUP DATA\"#$%&'()*+,-./" +
+		"01234:56789END_0D_1E_04^FS^XZ"
 
 	label, err := zpl.Parse(zplCode)
 	if err != nil {
@@ -96,10 +106,10 @@ func TestMaxiCodeMode2RoundTrip(t *testing.T) {
 
 	decoded := decodeMaxiCode(t, img)
 
-	expected := "[)>\x1e01\x1d96327920000\x1d840\x1d086\x1d" +
-		"1Z95861181\x1dUPSN\x1d3F141E" +
-		"\x1e07MEE\x1cX81M153YT\"*\"ELLG\"" +
-		"\x1c/E'Z.)0UZLZ'\"'ZF#Z%H(J\x0d\x1e\x04"
+	expected := "[)>\x1e01\x1d96123456789\x1d840\x1d003\x1d" +
+		"1Z98765432\x1dUPSN\x1dXYZ789" +
+		"\x1e07ALL\x1cMADE\x1dUP DATA\"#$%&'()*+,-./" +
+		"01234:56789END\x0d\x1e\x04"
 
 	if string(decoded) != expected {
 		t.Errorf("MaxiCode Mode 2 round-trip mismatch\ngot:  %q\nwant: %q", string(decoded), expected)
@@ -212,9 +222,9 @@ func TestMaxiCodeReconstructData(t *testing.T) {
 	}{
 		{
 			name: "mode 2 valid US",
-			data: "086840327920000[)>\x1e01\x1d961Z95861181\x1dUPSN\x1d3F141E\x1e07DATA\x1e\x04",
+			data: "003840123456789[)>\x1e01\x1d961Z98765432\x1dUPSN\x1dXYZ789\x1e07DATA\x1e\x04",
 			mode: zpl.MaxiCodeMode2,
-			want: "[)>\x1e01\x1d96327920000\x1d840\x1d086\x1d1Z95861181\x1dUPSN\x1d3F141E\x1e07DATA\x1e\x04",
+			want: "[)>\x1e01\x1d96123456789\x1d840\x1d003\x1d1Z98765432\x1dUPSN\x1dXYZ789\x1e07DATA\x1e\x04",
 		},
 		{
 			name: "mode 2 different zip",
@@ -242,21 +252,21 @@ func TestMaxiCodeReconstructData(t *testing.T) {
 		},
 		{
 			name: "mode 4 - pass through",
-			data: "086840327920000[)>\x1e01\x1d96data",
+			data: "003840123456789[)>\x1e01\x1d96data",
 			mode: zpl.MaxiCodeMode4,
-			want: "086840327920000[)>\x1e01\x1d96data",
+			want: "003840123456789[)>\x1e01\x1d96data",
 		},
 		{
 			name: "primary too short",
-			data: "0868[)>\x1e01\x1d96data",
+			data: "0038[)>\x1e01\x1d96data",
 			mode: zpl.MaxiCodeMode2,
-			want: "0868[)>\x1e01\x1d96data",
+			want: "0038[)>\x1e01\x1d96data",
 		},
 		{
 			name: "primary too long - pass through",
-			data: "0868403279200001234[)>\x1e01\x1d96data",
+			data: "0038401234567891234[)>\x1e01\x1d96data",
 			mode: zpl.MaxiCodeMode2,
-			want: "0868403279200001234[)>\x1e01\x1d96data",
+			want: "0038401234567891234[)>\x1e01\x1d96data",
 		},
 	}
 

@@ -30,6 +30,11 @@ Thumbs.db
 # Test artifacts
 testdata/output/
 
+# libzpl: the header and the C test's outputs
+cmd/libzpl/libzpl.h
+cmd/libzpl/testdata/test_libzpl
+cmd/libzpl/testdata/test_output.png
+
 # Hugo build outputs
 site/public/
 site/resources/

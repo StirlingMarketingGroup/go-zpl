@@ -140,7 +140,7 @@ The first form releases the next patch version. The workflow picks the next vers
 What `.github/workflows/release.yml` does:
 
 1. `plan` picks the version and runs the tests. When a version tag is already on the commit, it keeps that version, so running the workflow again on the same commit finishes a release that failed halfway. After `master` has moved, re-run the failed jobs of that run instead: a new run releases the next version.
-2. Five jobs build `libzpl`, one per platform.
+2. Five jobs build `libzpl`, one per platform. Each library reports the release's version (`zpl_version`). The Linux amd64 job runs the C test on its library, which checks that.
 3. `publish` creates the tag and the GitHub release, uploads the archives, and publishes `zpl-rs` to crates.io with the same version.
 
 Rules a workflow change must keep:
@@ -169,7 +169,7 @@ go-zpl/
 │   ├── render.go       # the renderer
 │   ├── font.go         # fonts and text
 │   └── barcode.go, qrcode.go, datamatrix.go, pdf417.go, maxicode.go, aztec.go
-├── internal/           # DataMatrix, PDF417 and MaxiCode encoders, what the zplrender command does, and the patch coverage check
+├── internal/           # DataMatrix, PDF417 and MaxiCode encoders, what the zplrender command and the C library do, and the patch coverage check
 ├── cmd/                # zplrender, zplprint, libzpl (the C library)
 ├── rust/               # zpl-rs, the Rust crate over libzpl
 ├── site/               # the demo site (WebAssembly)

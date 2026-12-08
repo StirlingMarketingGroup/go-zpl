@@ -63,6 +63,8 @@ zpl-rs = "0.1"
 let png_bytes = zpl_rs::render("^XA^FO50,50^A0N,30,30^FDHello!^FS^XZ")?;
 ```
 
+`render` gives a PNG of the first label. For ZPL with several labels, `zpl_rs::render_all` gives one PNG for each.
+
 ### C/C++/Other Languages
 
 Pre-built shared libraries (`libzpl`) are available for FFI integration. See [releases](https://github.com/StirlingMarketingGroup/go-zpl/releases) for downloads and [`cmd/libzpl`](cmd/libzpl/) for documentation.

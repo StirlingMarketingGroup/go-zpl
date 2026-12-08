@@ -9,9 +9,25 @@
 //!
 //! The render functions can be called from several threads at once.
 //!
-//! This holds for libzpl 0.1.11 and later. An older libzpl can crash when two renders run
-//! at the same time: if `LIBZPL_VERSION` or `LIBZPL_PATH` selects one, hold a mutex around
-//! each render call.
+//! This holds for libzpl releases after 0.1.11. An older libzpl can crash when two renders
+//! run at the same time: if `LIBZPL_VERSION` or `LIBZPL_PATH` selects one, hold a mutex
+//! around each render call.
+//!
+//! ## ZPL with several labels
+//!
+//! `render` renders the first label. [`render_all`] renders every one: one PNG for each
+//! `^XA...^XZ` block that prints. A block that prints nothing gives no image, and `^PQ`
+//! does not repeat one. When no block prints the result is one blank image, so the first
+//! image is always what `render` returns. The call fails when any label fails to render.
+//! It needs a libzpl from a release after 0.1.11.
+//!
+//! ```rust
+//! use zpl_rs::render_all;
+//!
+//! let zpl = "^XA^FO20,20^A0N,40,40^FDOne^FS^XZ^XA^FO20,20^A0N,40,40^FDTwo^FS^XZ";
+//! let pngs = render_all(zpl).expect("Failed to render ZPL");
+//! assert_eq!(pngs.len(), 2);
+//! ```
 //!
 //! ## Distribution
 //!
@@ -55,6 +71,13 @@ use std::ffi::c_char;
 use std::ffi::c_int;
 use std::slice;
 
+/// One label's PNG image, in the array that `zpl_render_png_all` returns.
+#[repr(C)]
+struct ZplPng {
+    data: *mut c_char,
+    len: c_int,
+}
+
 // FFI declarations. Windows uses raw-dylib because the release archives ship only zpl.dll
 // (no import library), which `kind = "dylib"` would require on MSVC.
 #[cfg_attr(windows, link(name = "zpl", kind = "raw-dylib"))]
@@ -75,6 +98,16 @@ extern "C" {
         zpl_len: c_int,
         png_out: *mut *mut c_char,
         png_len: *mut c_int,
+    ) -> c_int;
+
+    fn zpl_render_png_all(
+        zpl_data: *const c_char,
+        zpl_len: c_int,
+        dpi: c_int,
+        width: c_int,
+        height: c_int,
+        pngs_out: *mut *mut ZplPng,
+        count_out: *mut c_int,
     ) -> c_int;
 
     fn zpl_free(ptr: *mut c_char);
@@ -185,7 +218,16 @@ impl RenderOptions {
     }
 }
 
+/// The length of `zpl` as libzpl takes it: a C `int`. ZPL too long for one cannot be
+/// read, so it is a `ParseError`.
+fn zpl_len(zpl: &[u8]) -> Result<c_int> {
+    c_int::try_from(zpl.len()).map_err(|_| Error::ParseError)
+}
+
 /// Render ZPL content to PNG image data using default settings (203 DPI, auto dimensions).
+///
+/// For ZPL with several labels this renders the first one. Use [`render_all`] (or the
+/// matching `render_all_*` function) for every label.
 ///
 /// # Arguments
 ///
@@ -213,6 +255,9 @@ pub fn render(zpl: &str) -> Result<Vec<u8>> {
 /// Render ZPL content (as bytes) to PNG image data using default settings.
 ///
 /// This is useful when working with ZPL data that may not be valid UTF-8.
+///
+/// For ZPL with several labels this renders the first one. Use [`render_all`] (or the
+/// matching `render_all_*` function) for every label.
 pub fn render_bytes(zpl: &[u8]) -> Result<Vec<u8>> {
     let mut png_ptr: *mut c_char = std::ptr::null_mut();
     let mut png_len: c_int = 0;
@@ -220,7 +265,7 @@ pub fn render_bytes(zpl: &[u8]) -> Result<Vec<u8>> {
     let result = unsafe {
         zpl_render_png_simple(
             zpl.as_ptr() as *const c_char,
-            zpl.len() as c_int,
+            zpl_len(zpl)?,
             &mut png_ptr,
             &mut png_len,
         )
@@ -248,6 +293,9 @@ pub fn render_bytes(zpl: &[u8]) -> Result<Vec<u8>> {
 
 /// Render ZPL content to PNG image data with custom options.
 ///
+/// For ZPL with several labels this renders the first one. Use [`render_all`] (or the
+/// matching `render_all_*` function) for every label.
+///
 /// # Arguments
 ///
 /// * `zpl` - The ZPL content to render
@@ -270,6 +318,9 @@ pub fn render_with_options(zpl: &str, options: &RenderOptions) -> Result<Vec<u8>
 }
 
 /// Render ZPL content (as bytes) to PNG image data with custom options.
+///
+/// For ZPL with several labels this renders the first one. Use [`render_all`] (or the
+/// matching `render_all_*` function) for every label.
 pub fn render_bytes_with_options(zpl: &[u8], options: &RenderOptions) -> Result<Vec<u8>> {
     let mut png_ptr: *mut c_char = std::ptr::null_mut();
     let mut png_len: c_int = 0;
@@ -277,7 +328,7 @@ pub fn render_bytes_with_options(zpl: &[u8], options: &RenderOptions) -> Result<
     let result = unsafe {
         zpl_render_png(
             zpl.as_ptr() as *const c_char,
-            zpl.len() as c_int,
+            zpl_len(zpl)?,
             options.dpi.as_c_int(),
             options.width.unwrap_or(0),
             options.height.unwrap_or(0),
@@ -303,6 +354,79 @@ pub fn render_bytes_with_options(zpl: &[u8], options: &RenderOptions) -> Result<
     };
 
     Ok(png_data)
+}
+
+/// Render every label in the ZPL to PNG image data using default settings (203 DPI, auto
+/// dimensions).
+///
+/// Returns one PNG for each label, in order: every `^XA...^XZ` block that prints. A block
+/// that prints nothing gives no image, and `^PQ` does not repeat one. When no block prints
+/// the result is one blank image, so the first image is always what [`render`] returns.
+/// The call fails when any label fails to render.
+///
+/// This needs a libzpl from a release after 0.1.11.
+///
+/// # Example
+///
+/// ```rust
+/// use zpl_rs::render_all;
+///
+/// let zpl = "^XA^FO20,20^A0N,40,40^FDLabel one^FS^XZ^XA^FO20,20^A0N,40,40^FDLabel two^FS^XZ";
+/// let pngs = render_all(zpl).expect("render failed");
+/// assert_eq!(pngs.len(), 2);
+/// ```
+pub fn render_all(zpl: &str) -> Result<Vec<Vec<u8>>> {
+    render_all_bytes(zpl.as_bytes())
+}
+
+/// Like [`render_all`], for ZPL data that may not be valid UTF-8.
+pub fn render_all_bytes(zpl: &[u8]) -> Result<Vec<Vec<u8>>> {
+    render_all_bytes_with_options(zpl, &RenderOptions::default())
+}
+
+/// Like [`render_all`], with custom options.
+pub fn render_all_with_options(zpl: &str, options: &RenderOptions) -> Result<Vec<Vec<u8>>> {
+    render_all_bytes_with_options(zpl.as_bytes(), options)
+}
+
+/// Like [`render_all`], for ZPL data that may not be valid UTF-8, with custom options.
+pub fn render_all_bytes_with_options(zpl: &[u8], options: &RenderOptions) -> Result<Vec<Vec<u8>>> {
+    let mut pngs_ptr: *mut ZplPng = std::ptr::null_mut();
+    let mut count: c_int = 0;
+
+    let result = unsafe {
+        zpl_render_png_all(
+            zpl.as_ptr() as *const c_char,
+            zpl_len(zpl)?,
+            options.dpi.as_c_int(),
+            options.width.unwrap_or(0),
+            options.height.unwrap_or(0),
+            &mut pngs_ptr,
+            &mut count,
+        )
+    };
+
+    if result != 0 {
+        return Err(Error::from(result));
+    }
+
+    // Safety check: ensure we got valid output
+    if pngs_ptr.is_null() || count <= 0 {
+        return Err(Error::InternalError);
+    }
+
+    // Copy to Rust-owned Vecs and free the C memory. The array and the bytes of every PNG
+    // are one block, so one zpl_free call frees them all.
+    let pngs = unsafe {
+        let owned = slice::from_raw_parts(pngs_ptr, count as usize)
+            .iter()
+            .map(|png| slice::from_raw_parts(png.data as *const u8, png.len as usize).to_vec())
+            .collect();
+        zpl_free(pngs_ptr as *mut c_char);
+        owned
+    };
+
+    Ok(pngs)
 }
 
 #[cfg(test)]
@@ -360,8 +484,9 @@ mod tests {
     fn test_render_from_many_threads() {
         let zpl = "^XA^FO50,50^A0N,30,30^FDHello from a thread!^FS^XZ";
 
-        // The threads render first, so that they are the first to use what
-        // libzpl builds on first use.
+        // The threads render before this thread does. When no other test has
+        // rendered yet, they are the first to use what libzpl builds on first
+        // use.
         let rendered: Vec<Vec<u8>> = std::thread::scope(|scope| {
             let threads: Vec<_> = (0..8)
                 .map(|_| {
@@ -382,6 +507,131 @@ mod tests {
         for png in &rendered {
             assert!(
                 png == &alone,
+                "a render next to other renders differs from a render alone"
+            );
+        }
+    }
+
+    const LABEL_ONE: &str = "^XA^PW400^LL200^FO20,20^A0N,40,40^FDLabel one^FS^XZ";
+    const LABEL_TWO: &str = "^XA^PW400^LL200^FO20,20^A0N,40,40^FDLabel two^FS^XZ";
+    const LABEL_THREE: &str = "^XA^PW400^LL200^FO20,20^A0N,40,40^FDLabel three^FS^XZ";
+    const SETUP_ONLY: &str = "^XA^PW400^LL200^XZ";
+
+    #[test]
+    fn test_render_all_three_labels() {
+        let zpl = [LABEL_ONE, LABEL_TWO, LABEL_THREE].concat();
+        let pngs = render_all(&zpl).expect("render_all failed");
+        assert_eq!(
+            pngs,
+            vec![
+                render(LABEL_ONE).expect("render one failed"),
+                render(LABEL_TWO).expect("render two failed"),
+                render(LABEL_THREE).expect("render three failed"),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_render_all_one_label() {
+        let pngs = render_all(LABEL_ONE).expect("render_all failed");
+        assert_eq!(pngs, vec![render(LABEL_ONE).expect("render failed")]);
+    }
+
+    #[test]
+    fn test_render_all_skips_blocks_that_print_nothing() {
+        let zpl = [SETUP_ONLY, LABEL_TWO, SETUP_ONLY, LABEL_THREE].concat();
+        let pngs = render_all(&zpl).expect("render_all failed");
+        assert_eq!(pngs.len(), 2);
+        assert_eq!(pngs[0], render(LABEL_TWO).expect("render two failed"));
+        assert_eq!(pngs[1], render(LABEL_THREE).expect("render three failed"));
+    }
+
+    #[test]
+    fn test_render_all_blank() {
+        assert_eq!(
+            render_all("^XA^XZ").expect("render_all failed"),
+            vec![render("^XA^XZ").expect("render failed")]
+        );
+        assert_eq!(
+            render_all("").expect("render_all failed"),
+            vec![render("").expect("render failed")]
+        );
+    }
+
+    #[test]
+    fn test_render_all_with_options() {
+        let options = RenderOptions::new().dpi(Dpi::Dpi300).size(600, 300);
+        let zpl = [LABEL_ONE, LABEL_TWO].concat();
+        let pngs = render_all_with_options(&zpl, &options).expect("render_all failed");
+        assert_eq!(
+            pngs,
+            vec![
+                render_with_options(LABEL_ONE, &options).expect("render one failed"),
+                render_with_options(LABEL_TWO, &options).expect("render two failed"),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_render_all_bytes_match() {
+        let zpl = [LABEL_ONE, LABEL_TWO].concat();
+        assert_eq!(
+            render_all_bytes(zpl.as_bytes()).expect("render_all_bytes failed"),
+            render_all(&zpl).expect("render_all failed")
+        );
+        let options = RenderOptions::new().dpi(Dpi::Dpi300).size(600, 300);
+        assert_eq!(
+            render_all_bytes_with_options(zpl.as_bytes(), &options)
+                .expect("render_all_bytes_with_options failed"),
+            render_all_with_options(&zpl, &options).expect("render_all_with_options failed")
+        );
+    }
+
+    #[test]
+    fn test_render_gives_the_first_label() {
+        let zpl = [LABEL_ONE, LABEL_TWO].concat();
+        assert_eq!(
+            render(&zpl).expect("render failed"),
+            render(LABEL_ONE).expect("render one failed")
+        );
+    }
+
+    #[test]
+    fn test_zpl_longer_than_c_int() {
+        // Zeroed memory that the test never reads or writes, so the 2 GiB are not paged in.
+        let zpl = vec![0u8; c_int::MAX as usize + 1];
+        assert_eq!(render_bytes(&zpl), Err(Error::ParseError));
+        assert_eq!(
+            render_bytes_with_options(&zpl, &RenderOptions::new()),
+            Err(Error::ParseError)
+        );
+        assert_eq!(render_all_bytes(&zpl), Err(Error::ParseError));
+    }
+
+    #[test]
+    fn test_render_all_from_many_threads() {
+        let zpl = [LABEL_ONE, LABEL_TWO, LABEL_THREE].concat();
+
+        let rendered: Vec<Vec<Vec<u8>>> = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        (0..10)
+                            .map(|_| render_all(&zpl).expect("render_all failed"))
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            threads
+                .into_iter()
+                .flat_map(|thread| thread.join().expect("a render thread panicked"))
+                .collect()
+        });
+
+        let alone = render_all(&zpl).expect("render_all failed");
+        for pngs in &rendered {
+            assert!(
+                pngs == &alone,
                 "a render next to other renders differs from a render alone"
             );
         }

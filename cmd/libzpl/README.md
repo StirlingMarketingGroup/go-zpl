@@ -4,6 +4,8 @@ A C-compatible shared library that exposes go-zpl's rendering capabilities for u
 
 ## Building
 
+`make` writes `libzpl.so`, `libzpl.dylib` or `libzpl.dll` and `libzpl.h` into `cmd/libzpl`. `make all` and the per-platform targets write to `../../dist/`. `make test` builds the library and runs the C test.
+
 ```bash
 # Build for current platform
 make
@@ -15,14 +17,17 @@ make all
 make linux      # libzpl-linux-amd64.so
 make darwin     # libzpl.dylib (universal binary)
 make windows    # libzpl.dll (requires mingw-w64)
-```
 
-Output goes to `../../dist/`.
+# Build the library and run the C test
+make test
+```
 
 ## API
 
+`libzpl.h` carries the same documentation.
+
 ```c
-// Render ZPL to PNG
+// Render the first label of the ZPL to a PNG
 // Returns: 0 on success, negative on error
 int zpl_render_png(
     char* zpl_data,    // ZPL content (not null-terminated)
@@ -42,26 +47,80 @@ int zpl_render_png_simple(
     int* png_len
 );
 
-// Free memory allocated by render functions
+// One label's PNG, in the array that zpl_render_png_all returns
+typedef struct zpl_png {
+    char* data;        // PNG data
+    int len;           // PNG length
+} zpl_png;
+
+// Render every label of the ZPL, one PNG for each
+// Returns: 0 on success, negative on error
+int zpl_render_png_all(
+    char* zpl_data,
+    int zpl_len,
+    int dpi,
+    int width,
+    int height,
+    zpl_png** pngs_out,  // Output: array of PNGs (caller must free, with one call)
+    int* count_out       // Output: number of PNGs in the array
+);
+
+// Free what a render function returned
 void zpl_free(char* ptr);
+
+// The library's version, such as "1.2.3". Do not free it.
+char* zpl_version(void);
 ```
+
+### ZPL with several labels
+
+ZPL can hold several labels: several `^XA...^XZ` blocks that print. `zpl_render_png` and `zpl_render_png_simple` render the first one and do not report that there are more.
+
+`zpl_render_png_all` renders every label, in order: one PNG for each block that prints. A block that prints nothing gives no PNG, and `^PQ` does not repeat one. When no block prints there is one PNG, the blank one that `zpl_render_png` gives. So the first PNG is always what `zpl_render_png` gives. When a label cannot be rendered, the call fails and returns no PNG.
+
+The array and the bytes of every PNG are one block of memory. Free the array with one `zpl_free` call, and never free a `data` pointer.
+
+```c
+zpl_png* pngs = NULL;
+int count = 0;
+const char* zpl = "^XA^FDOne^FS^XZ^XA^FDTwo^FS^XZ";
+if (zpl_render_png_all((char*)zpl, (int)strlen(zpl), 203, 0, 0, &pngs, &count) == 0) {
+    for (int i = 0; i < count; i++) {
+        char name[32];
+        snprintf(name, sizeof name, "label-%d.png", i + 1);
+        FILE* file = fopen(name, "wb");
+        if (file != NULL) {
+            fwrite(pngs[i].data, 1, (size_t)pngs[i].len, file);
+            fclose(file);
+        }
+    }
+    zpl_free((char*)pngs);
+}
+```
+
+`zpl_render_png_all` is in libzpl releases after 0.1.11.
 
 ### Error Codes
 
 | Code | Meaning |
 |------|---------|
 | 0 | Success |
-| -1 | ZPL parse error |
-| -2 | Render error |
-| -3 | Internal error |
+| -1 | The ZPL cannot be read: `zpl_len` is negative |
+| -2 | A label cannot be rendered, for example with a `dpi` of 150 |
+| -3 | Internal error. No function returns it. |
+
+A call that returns an error sets none of its outputs.
 
 ## Rust Integration
 
-See `rust_example.rs` for complete Rust FFI bindings. Basic usage:
+Rust users should use the `zpl-rs` crate, which has `render_all`. See `rust_example.rs` for complete Rust FFI bindings. Basic usage:
 
 ```rust
+use std::convert::TryFrom;
+use std::ffi::{c_char, c_int};
+
 #[link(name = "zpl")]
-extern "C" {
+unsafe extern "C" {
     fn zpl_render_png_simple(
         zpl_data: *const c_char,
         zpl_len: c_int,
@@ -72,13 +131,14 @@ extern "C" {
 }
 
 pub fn render_zpl(zpl: &[u8]) -> Result<Vec<u8>, i32> {
+    let len = c_int::try_from(zpl.len()).map_err(|_| -1)?;
     let mut png_ptr: *mut c_char = std::ptr::null_mut();
     let mut png_len: c_int = 0;
 
     let result = unsafe {
         zpl_render_png_simple(
             zpl.as_ptr() as *const c_char,
-            zpl.len() as c_int,
+            len,
             &mut png_ptr,
             &mut png_len,
         )
@@ -127,8 +187,10 @@ int main() {
 
     if (zpl_render_png_simple((char*)zpl, strlen(zpl), &png, &len) == 0) {
         FILE* f = fopen("output.png", "wb");
-        fwrite(png, 1, len, f);
-        fclose(f);
+        if (f != NULL) {
+            fwrite(png, 1, len, f);
+            fclose(f);
+        }
         zpl_free(png);
     }
     return 0;

@@ -39,7 +39,7 @@ import (
 
 // Error codes for C API (intentionally ALL_CAPS for C convention)
 //
-//nolint:revive,stylecheck // C API uses ALL_CAPS constants
+//nolint:revive //C API uses ALL_CAPS constants
 const (
 	ZPL_OK           = 0
 	ZPL_ERR_PARSE    = -1
@@ -63,7 +63,7 @@ const (
 //   - negative error code on failure
 //
 //export zpl_render_png
-func zpl_render_png( //nolint:revive,stylecheck // exported C function uses snake_case
+func zpl_render_png( //nolint:revive //exported C function uses snake_case
 	zplData *C.char,
 	zplLen C.int,
 	dpi C.int,
@@ -101,7 +101,7 @@ func zpl_render_png( //nolint:revive,stylecheck // exported C function uses snak
 // zpl_render_png_simple is a simpler version that auto-detects dimensions.
 //
 //export zpl_render_png_simple
-func zpl_render_png_simple( //nolint:revive,stylecheck // exported C function uses snake_case
+func zpl_render_png_simple( //nolint:revive //exported C function uses snake_case
 	zplData *C.char,
 	zplLen C.int,
 	pngOut **C.char,
@@ -114,7 +114,7 @@ func zpl_render_png_simple( //nolint:revive,stylecheck // exported C function us
 // Must be called on pngOut pointers returned by render functions.
 //
 //export zpl_free
-func zpl_free(ptr *C.char) { //nolint:revive,stylecheck // exported C function uses snake_case
+func zpl_free(ptr *C.char) { //nolint:revive //exported C function uses snake_case
 	C.free(unsafe.Pointer(ptr))
 }
 
@@ -126,7 +126,7 @@ var cVersion = C.CString("1.0.0")
 // The returned string is statically allocated and must not be freed.
 //
 //export zpl_version
-func zpl_version() *C.char { //nolint:revive,stylecheck // exported C function uses snake_case
+func zpl_version() *C.char { //nolint:revive //exported C function uses snake_case
 	return cVersion
 }
 

@@ -97,6 +97,15 @@ func TestFieldTypeset(t *testing.T) {
 	}
 }
 
+func TestFieldDirection(t *testing.T) {
+	if got := NewFieldDirection(OrientationRotated90).ZPL(); got != "^FWR" {
+		t.Errorf("ZPL() = %s, want ^FWR", got)
+	}
+	if got := (&FieldDirection{}).ZPL(); got != "^FW" {
+		t.Errorf("ZPL() = %s, want ^FW", got)
+	}
+}
+
 func TestFieldReverse(t *testing.T) {
 	fr := NewFieldReverse()
 	if got := fr.ZPL(); got != "^FR" {

@@ -34,11 +34,15 @@ const (
 )
 
 // ScalableFont represents a ^A command for selecting a font.
+//
+// A zero Orientation names none: the text follows ^FW. A Height or a Width
+// of 0 is one the command does not give. With both 0 the text takes the
+// height and the width of the last ^CF.
 type ScalableFont struct {
 	Font        Font
 	Orientation Orientation
 	Height      int // Character height in dots
-	Width       int // Character width in dots (0 = proportional)
+	Width       int // Character width in dots
 }
 
 // NewScalableFont creates a new font selection command.
@@ -59,7 +63,7 @@ func (f *ScalableFont) WithOrientation(o Orientation) *ScalableFont {
 
 // ZPL returns the ZPL representation.
 func (f *ScalableFont) ZPL() string {
-	return fmt.Sprintf("^A%c%c,%d,%d", f.Font, f.Orientation, f.Height, f.Width)
+	return fmt.Sprintf("^A%c%s,%d,%d", f.Font, f.Orientation, f.Height, f.Width)
 }
 
 // WriteTo writes the ZPL to the writer.
@@ -69,10 +73,15 @@ func (f *ScalableFont) WriteTo(w io.Writer) (int64, error) {
 }
 
 // ChangeFont represents a ^CF command for changing the default font.
+// A zero Font names no font and keeps the one in force.
 type ChangeFont struct {
 	Font   Font
 	Height int // Character height in dots
 	Width  int // Character width in dots
+	// OmitSize is set when the command names no height and no width, like
+	// ^CF0: the ones in force stay, and ZPL writes neither. A Height or a
+	// Width that is not 0 is named all the same.
+	OmitSize bool
 }
 
 // NewChangeFont creates a new change font command.
@@ -84,9 +93,22 @@ func NewChangeFont(font Font, height, width int) *ChangeFont {
 	}
 }
 
+// NamesSize reports whether the command names a height or a width, and so
+// sets both.
+func (f *ChangeFont) NamesSize() bool {
+	return !f.OmitSize || f.Height != 0 || f.Width != 0
+}
+
 // ZPL returns the ZPL representation.
 func (f *ChangeFont) ZPL() string {
-	return fmt.Sprintf("^CF%c,%d,%d", f.Font, f.Height, f.Width)
+	out := "^CF"
+	if f.Font != 0 {
+		out += string(f.Font)
+	}
+	if f.NamesSize() {
+		out += fmt.Sprintf(",%d,%d", f.Height, f.Width)
+	}
+	return out
 }
 
 // WriteTo writes the ZPL to the writer.

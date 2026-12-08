@@ -62,6 +62,47 @@ type faceCacheKey struct {
 	height int
 }
 
+// fontSize returns the height and the width that text in font f is drawn at,
+// from the ones its commands give. A size of 0 is one they do not give. With
+// both 0 the text is the font's standard size. A height of 0 follows the
+// width, in the proportions of the standard size. A width of 0 stays 0, and
+// drawText draws the typeface unstretched: a stand-in typeface follows its
+// height in its own proportions, which are nearer a Zebra's than a stretch
+// to the standard width is (issue 49).
+func fontSize(f zpl.Font, height, width int) (drawnHeight, drawnWidth int) {
+	// The standard size of each bitmap font, A to Z. Every other font, font 0
+	// among them, is 30 dots, as wide as high: its typeface's own shape.
+	stdHeight, stdWidth := 30, 30
+	if 'A' <= f && f <= 'Z' {
+		stdHeight, stdWidth = 18, 10
+	}
+	switch f {
+	case zpl.FontA:
+		stdHeight, stdWidth = 9, 5
+	case zpl.FontB:
+		stdHeight, stdWidth = 11, 7
+	case zpl.FontC, zpl.FontD:
+		// Spec says 18x10, but real Zebra output is wider (~18x20)
+		stdHeight, stdWidth = 18, 20
+	case zpl.FontE:
+		stdHeight, stdWidth = 28, 15
+	case zpl.FontF:
+		stdHeight, stdWidth = 26, 13
+	case zpl.FontG:
+		stdHeight, stdWidth = 60, 40
+	case zpl.FontH:
+		stdHeight, stdWidth = 21, 13
+	}
+
+	switch {
+	case height == 0 && width == 0:
+		return stdHeight, stdWidth
+	case height == 0:
+		return int(math.Round(float64(width) * float64(stdHeight) / float64(stdWidth))), width
+	}
+	return height, width
+}
+
 func fontScale(f zpl.Font, height int) float64 { //nolint:revive,unparam // height reserved for future per-size tuning
 	switch f {
 	case zpl.FontB:

@@ -458,16 +458,16 @@ func TestFieldFont(t *testing.T) {
 		src  string
 		want []ScalableFont
 	}{
-		{"no font command", "^XA^FO0,0^FDA^FS^XZ", []ScalableFont{{Font0, OrientationNormal, 30, 0}}},
+		{"no font command", "^XA^FO0,0^FDA^FS^XZ", []ScalableFont{{Font0, OrientationNormal, 0, 0}}},
 
 		{"^A", "^XA^FO0,0^A0R,40,50^FDA^FS^XZ", []ScalableFont{{Font0, OrientationRotated90, 40, 50}}},
-		{"^A names no size", "^XA^CF0,60^FO0,0^A0N^FDA^FS^XZ", []ScalableFont{{Font0, OrientationNormal, 0, 0}}},
+		{"^A names no size", "^XA^CF0,60^FO0,0^A0N^FDA^FS^XZ", []ScalableFont{{Font0, OrientationNormal, 60, 0}}},
 		{"^A names sizes of 0", "^XA^FO0,0^AFN,0,0^FDA^FS^XZ", []ScalableFont{{FontF, OrientationNormal, 0, 0}}},
 		{"^A names only a height", "^XA^FO0,0^AEN,56^FDA^FS^XZ", []ScalableFont{{FontE, OrientationNormal, 56, 0}}},
 		{"^A names only a width", "^XA^FO0,0^A0N,,40^FDA^FS^XZ", []ScalableFont{{Font0, OrientationNormal, 0, 40}}},
 		{"indented ^A with no parameter", "^XA\n  ^FWR\n  ^FO0,0\n  ^A0\n  ^FDA^FS\n^XZ", []ScalableFont{{Font0, OrientationRotated90, 0, 0}}},
 		{"the last ^A of a field", "^XA^FO0,0^A0N,20^A0N,50^FDa^FS^XZ", []ScalableFont{{Font0, OrientationNormal, 50, 0}}},
-		{"^A after the text", "^XA^FO0,0^FDa^A0N,50^FS^XZ", []ScalableFont{{Font0, OrientationNormal, 30, 0}}},
+		{"^A after the text", "^XA^FO0,0^FDa^A0N,50^FS^XZ", []ScalableFont{{Font0, OrientationNormal, 0, 0}}},
 		{"^A applies to its own field", "^XA^CF0,60^FO0,0^A0N,20,20^FDA^FS^FO0,40^FDB^FS^XZ", []ScalableFont{{Font0, OrientationNormal, 20, 20}, {Font0, OrientationNormal, 60, 0}}},
 		{"^A with no font letter", "^XA^CFD,40^FO0,0^A,50,50^FDa^FS^XZ", []ScalableFont{{FontD, OrientationNormal, 50, 50}}},
 		{"^A@", "^XA^CF0,40^FO0,0^A@R,50,50,E:F.TTF^FDa^FS^XZ", []ScalableFont{{'@', OrientationRotated90, 50, 50}}},
@@ -484,21 +484,30 @@ func TestFieldFont(t *testing.T) {
 		{"^CF names only a width", "^XA^CF0,,60^FO0,0^FDA^FS^XZ", []ScalableFont{{Font0, OrientationNormal, 0, 60}}},
 		{"^CF names sizes of 0", "^XA^CF,0,0,0^FO0,0^FDA^FS^XZ", []ScalableFont{{Font0, OrientationNormal, 0, 0}}},
 
-		{"^FW", "^XA^FWR^FO0,0^FDA^FS^XZ", []ScalableFont{{Font0, OrientationRotated90, 30, 0}}},
+		{"^FW", "^XA^FWR^FO0,0^FDA^FS^XZ", []ScalableFont{{Font0, OrientationRotated90, 0, 0}}},
 		{"^FW and ^CF", "^XA^FWR^CF0,40^FO0,0^FDA^FS^XZ", []ScalableFont{{Font0, OrientationRotated90, 40, 0}}},
-		{"^FW names no rotation", "^XA^FWR^FW,1^FO0,0^FDA^FS^XZ", []ScalableFont{{Font0, OrientationRotated90, 30, 0}}},
+		{"^FW names no rotation", "^XA^FWR^FW,1^FO0,0^FDA^FS^XZ", []ScalableFont{{Font0, OrientationRotated90, 0, 0}}},
 		{"^FW and ^A with no orientation", "^XA^FWR^FO0,0^A0,40^FDA^FS^XZ", []ScalableFont{{Font0, OrientationRotated90, 40, 0}}},
 		{"^A names its orientation", "^XA^FWR^FO0,0^A0N,40^FDA^FS^XZ", []ScalableFont{{Font0, OrientationNormal, 40, 0}}},
 		{"^FWB and ^A0I", "^XA^FWB^FO0,0^A0I,40^FDA^FS^XZ", []ScalableFont{{Font0, OrientationRotated180, 40, 0}}},
-		{"lower-case rotation letters", "^XA^FWb^FO0,0^FDA^FS^FO0,20^A0r,40^FDB^FS^FO0,40^A0N,32^TBi,200,80^FDC^FS^XZ", []ScalableFont{{Font0, OrientationRotated270, 30, 0}, {Font0, OrientationRotated90, 40, 0}, {Font0, OrientationRotated180, 32, 0}}},
-		{"^FW inside a field stays", "^XA^FO0,0^A0,30^FWR^FDa^FS^FO0,20^FDb^FS^XZ", []ScalableFont{{Font0, OrientationRotated90, 30, 0}, {Font0, OrientationRotated90, 30, 0}}},
+		{"lower-case rotation letters", "^XA^FWb^FO0,0^FDA^FS^FO0,20^A0r,40^FDB^FS^FO0,40^A0N,32^TBi,200,80^FDC^FS^XZ", []ScalableFont{{Font0, OrientationRotated270, 0, 0}, {Font0, OrientationRotated90, 40, 0}, {Font0, OrientationRotated180, 32, 0}}},
+		{"^FW inside a field stays", "^XA^FO0,0^A0,30^FWR^FDa^FS^FO0,20^FDb^FS^XZ", []ScalableFont{{Font0, OrientationRotated90, 30, 0}, {Font0, OrientationRotated90, 0, 0}}},
+		{"^FW after the field's ^A", "^XA^FO0,0^A0N,40^FWB^FDA^FS^FO0,50^FDB^FS^XZ", []ScalableFont{{Font0, OrientationRotated270, 40, 0}, {Font0, OrientationRotated270, 0, 0}}},
+		{"^FW before the field's ^A", "^XA^FO0,0^FWB^A0N,40^FDA^FS^XZ", []ScalableFont{{Font0, OrientationNormal, 40, 0}}},
+		{"^FW with no rotation after the field's ^A", "^XA^FWR^FO0,0^A0N,40^FW,1^FDA^FS^XZ", []ScalableFont{{Font0, OrientationNormal, 40, 0}}},
+		{"^A names sizes of 0 under ^CF sizes of 0", "^XA^CF,0,0,0^FO0,0^AdN,0,0^FDA^FS^XZ", []ScalableFont{{FontD, OrientationNormal, 0, 0}}},
+		{"^A with a size after one without", "^XA^CF0,60^FO0,0^A0N^A0N,,40^FDA^FS^XZ", []ScalableFont{{Font0, OrientationNormal, 0, 40}}},
 
-		{"^TB names a rotation", "^XA^FO0,0^A0N,32^TBR,200,80^FDa^FS^FO0,90^FDb^FS^XZ", []ScalableFont{{Font0, OrientationRotated90, 32, 0}, {Font0, OrientationNormal, 30, 0}}},
+		{"^TB names a rotation", "^XA^FO0,0^A0N,32^TBR,200,80^FDa^FS^FO0,90^FDb^FS^XZ", []ScalableFont{{Font0, OrientationRotated90, 32, 0}, {Font0, OrientationNormal, 0, 0}}},
 		{"^TB names no rotation", "^XA^FO0,0^A0B,32^TB,200,80^FDa^FS^XZ", []ScalableFont{{Font0, OrientationRotated270, 32, 0}}},
+		{"^CF after the field's ^A", "^XA^CF0,30,20^FO0,0^AEN^CFB,56,30^FDA^FS^XZ", []ScalableFont{{FontE, OrientationNormal, 56, 30}}},
+		{"^CF sets sizes of 0", "^XA^CFD,60,40^CF,0,0^FO0,0^FDA^FS^XZ", []ScalableFont{{FontD, OrientationNormal, 0, 0}}},
+		{"^FB after ^TB", "^XA^FO0,0^A0N,32^TBR,200,80^FB200,2^FDa^FS^XZ", []ScalableFont{{Font0, OrientationNormal, 32, 0}}},
+		{"^TB after ^FB", "^XA^FO0,0^A0N,32^FB200,2^TBR,200,80^FDa^FS^XZ", []ScalableFont{{Font0, OrientationRotated90, 32, 0}}},
 		{"the last ^TB of a field", "^XA^FO0,0^A0N,32^TBR,200,80^TB,200,80^FVA^XZ", []ScalableFont{{Font0, OrientationNormal, 32, 0}}},
 
 		{"^SN", "^XA^FO0,0^A0R,40^SN001,1,Y^FS^XZ", []ScalableFont{{Font0, OrientationRotated90, 40, 0}}},
-		{"barcode", "^XA^FO0,0^BCN,80^FD12345^FS^XZ", []ScalableFont{{Font0, OrientationNormal, 30, 0}}},
+		{"barcode", "^XA^FO0,0^BCN,80^FD12345^FS^XZ", []ScalableFont{{Font0, OrientationNormal, 0, 0}}},
 		{"no text", "^XA^FO0,0^A0N,30^FS^FO0,0^GB10,10,2^FS^XZ", []ScalableFont{{}, {}}},
 	}
 	for _, tt := range tests {
@@ -519,7 +528,7 @@ func TestFieldFont(t *testing.T) {
 		if len(labels) != 2 || len(labels[1].Fields()) != 1 {
 			t.Fatalf("labels %d", len(labels))
 		}
-		if got, want := labels[1].Fields()[0].Font, (ScalableFont{Font0, OrientationNormal, 30, 0}); got != want {
+		if got, want := labels[1].Fields()[0].Font, (ScalableFont{Font0, OrientationNormal, 0, 0}); got != want {
 			t.Fatalf("font %+v, want %+v", got, want)
 		}
 	})
@@ -1135,7 +1144,7 @@ func TestDeleteFieldBetweenCommentAndControlCommand(t *testing.T) {
 		ZPL: "!FO0,10!FDB!FS", Pos: 18, End: 32, Kind: FieldText,
 		Y: 10, HasOrigin: true,
 		Data: "B", HasData: true, DataPos: 28, DataEnd: 29, CharacterSet: 28,
-		Font: ScalableFont{Font0, OrientationNormal, 30, 0},
+		Font: ScalableFont{Font0, OrientationNormal, 0, 0},
 	}}
 	if got := label.Fields(); !slices.Equal(got, want) {
 		t.Errorf("fields\n got %#v\nwant %#v", got, want)

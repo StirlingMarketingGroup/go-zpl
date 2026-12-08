@@ -339,7 +339,7 @@ type sourceField struct {
 //
 // A field opens at its first field command and closes at ^FS. The other
 // commands open no field, so the ones written between two fields belong to
-// neither. A block starts at set 28, UTF-8, and at font 0, 30 dots high, in
+// neither. A block starts at set 28, UTF-8, and at font 0 with no size, in
 // normal orientation, as the renderer does.
 func sourceFields(commands []sourceCommand, blockEnd int) []sourceField {
 	var fields []sourceField
@@ -347,29 +347,38 @@ func sourceFields(commands []sourceCommand, blockEnd int) []sourceField {
 	open := false
 	characterSet := CharSetUTF8
 
-	// The font of a field's text is decided where the text is read, from
-	// three things. defaultFont is what ^CF and ^FW set, for every field
-	// after them. The field's own ^A takes its place, and the rotation of
-	// the field's own ^TB turns the text. Those two end with the field.
-	defaultFont := ScalableFont{Font: Font0, Orientation: OrientationNormal, Height: 30}
-	fontCommand := -1             // the index of the open field's ^A in commands; -1 when the field has none
-	var blockRotation Orientation // the rotation that the open field's ^TB names; 0 when it names none
+	// The font of a field's text is decided where the text is read.
+	// defaultFont is the font, the height and the width that the last ^CF
+	// set, and the rotation that the last ^FW set. It lasts until changed.
+	// fieldFont is the open field's ^A, and it ends with the field. A part
+	// of it that is zero takes the default's, so it is the zero ScalableFont
+	// when the field has none. The field's ^TB turns the text when it names
+	// a rotation.
+	defaultFont := ScalableFont{Font: Font0, Orientation: OrientationNormal}
+	var fieldFont ScalableFont
+	var blockRotation Orientation // the rotation that the open field's last ^TB or ^FB names: 0 for a ^FB, and for a ^TB that names none
 
-	for index, cmd := range commands {
+	for _, cmd := range commands {
 		switch cmd.code {
 		case "CI":
 			characterSet = characterSetParam(cmd)
 		case "CF":
 			// A ^CF changes what it names. With no height and no width it
 			// keeps both. With one of the two, the other follows it: 0.
-			params := splitParams(cmd)
-			defaultFont.Font = letterParam(params, 0, defaultFont.Font)
-			height, width := strings.TrimSpace(getParam(params, 1)), strings.TrimSpace(getParam(params, 2))
-			if height != "" || width != "" {
-				defaultFont.Height, defaultFont.Width = parseInt(height, 0), parseInt(width, 0)
+			cf := changeFont(cmd)
+			if cf.Font != 0 {
+				defaultFont.Font = cf.Font
+			}
+			if cf.NamesSize() {
+				defaultFont.Height, defaultFont.Width = cf.Height, cf.Width
 			}
 		case "FW":
-			defaultFont.Orientation = letterParam(splitParams(cmd), 0, defaultFont.Orientation)
+			if rotation := letterParam(splitParams(cmd), 0, Orientation(0)); rotation != 0 {
+				defaultFont.Orientation = rotation
+				// A ^FW after the field's ^A turns the field: the later of
+				// the two wins.
+				fieldFont.Orientation = 0
+			}
 		}
 		if !open {
 			if !isFieldCommand(cmd.code) {
@@ -377,7 +386,7 @@ func sourceFields(commands []sourceCommand, blockEnd int) []sourceField {
 			}
 			open = true
 			field = sourceField{start: cmd.start, characters: cmd.characters}
-			fontCommand, blockRotation = -1, 0
+			fieldFont, blockRotation = ScalableFont{}, 0
 		}
 
 		// The kind that comes later in the FieldKind list wins.
@@ -397,13 +406,22 @@ func sourceFields(commands []sourceCommand, blockEnd int) []sourceField {
 		// The font is the one in force where the text is read.
 		switch {
 		case strings.HasPrefix(cmd.code, "A"):
-			fontCommand = index
+			fieldFont = scalableFont(cmd)
 		case cmd.code == "TB":
 			blockRotation = letterParam(splitParams(cmd), 0, Orientation(0))
+		case cmd.code == "FB":
+			// A field draws in its last block, and a ^FB turns nothing.
+			blockRotation = 0
 		case cmd.code == "FD", cmd.code == "FV", cmd.code == "SN":
 			field.font = defaultFont
-			if fontCommand >= 0 {
-				field.font = scalableFont(commands[fontCommand], defaultFont.Font, defaultFont.Orientation)
+			if fieldFont.Font != 0 {
+				field.font.Font = fieldFont.Font
+			}
+			if fieldFont.Orientation != 0 {
+				field.font.Orientation = fieldFont.Orientation
+			}
+			if fieldFont.Height != 0 || fieldFont.Width != 0 {
+				field.font.Height, field.font.Width = fieldFont.Height, fieldFont.Width
 			}
 			if blockRotation != 0 {
 				field.font.Orientation = blockRotation
@@ -593,12 +611,12 @@ func (p *parser) parseCommand(cmd sourceCommand) {
 }
 
 // fieldDrawsNothing reports whether the open field set something for itself,
-// ^FR, ^FB, ^TB or a barcode that takes a later ^FD, and no command after
+// ^A, ^FR, ^FB, ^TB or a barcode that takes a later ^FD, and no command after
 // that drew.
 func (p *parser) fieldDrawsNothing() bool {
 	for i := len(p.label.commands) - 1; i >= p.fieldStart; i-- {
 		switch cmd := p.label.commands[i].(type) {
-		case *FieldReverse, *FieldBlock, *TextBlock:
+		case *FieldReverse, *FieldBlock, *TextBlock, *ScalableFont:
 			return true
 		case *BarcodeCode128:
 			return cmd.Data == ""
@@ -703,7 +721,7 @@ func fieldJustifyParam(z string) Justification {
 
 func (p *parser) parseFieldDirection(cmd sourceCommand) {
 	params := splitParams(cmd)
-	orient := letterParam(params, 0, OrientationNormal)
+	orient := letterParam(params, 0, Orientation(0))
 	p.label.Add(NewFieldDirection(orient))
 }
 
@@ -741,73 +759,43 @@ func (p *parser) parsePrintQuantity(cmd sourceCommand) {
 	p.label.SetPrintQuantity(quantity, 0, 0, false)
 }
 
-// scalableFont reads a ^A command as it is written. defaultFont and
-// orientation are what it takes when the command names none: ^A,30 names no
-// font, and ^A0,30 no orientation. A ^A@ names a font file, and its font
-// reads as '@'. A height or a width that the command does not give is 0.
-func scalableFont(cmd sourceCommand, defaultFont Font, orientation Orientation) ScalableFont {
-	font := defaultFont
+// scalableFont reads a ^A command as it is written. A part the command
+// leaves out is zero. A ^A@ names a font file, and its font reads as '@'.
+func scalableFont(cmd sourceCommand) ScalableFont {
+	var font Font
 	if len(cmd.code) > 1 {
 		font = Font(cmd.code[1])
 	}
 	params := splitParams(cmd)
 	return ScalableFont{
 		Font:        font,
-		Orientation: letterParam(params, 0, orientation),
+		Orientation: letterParam(params, 0, Orientation(0)),
 		Height:      parseInt(getParam(params, 1), 0),
 		Width:       parseInt(getParam(params, 2), 0),
 	}
 }
 
+// changeFont reads a ^CF command as it is written. A font it leaves out is
+// zero. OmitSize is set when it names no height and no width.
+func changeFont(cmd sourceCommand) ChangeFont {
+	params := splitParams(cmd)
+	height, width := strings.TrimSpace(getParam(params, 1)), strings.TrimSpace(getParam(params, 2))
+	return ChangeFont{
+		Font:     letterParam(params, 0, Font(0)),
+		Height:   parseInt(height, 0),
+		Width:    parseInt(width, 0),
+		OmitSize: height == "" && width == "",
+	}
+}
+
 func (p *parser) parseScalableFont(cmd sourceCommand) {
-	font := scalableFont(cmd, Font0, OrientationNormal)
-
-	// Default sizes depend on font type
-	// Bitmap fonts (A-Z) have specific default sizes
-	defaultHeight := 30
-	defaultWidth := 0
-	if font.Font >= 'A' && font.Font <= 'Z' {
-		// Bitmap font defaults (approximate Zebra standard sizes)
-		switch font.Font {
-		case 'A':
-			defaultHeight, defaultWidth = 9, 5
-		case 'B':
-			defaultHeight, defaultWidth = 11, 7
-		case 'C', 'D':
-			// Spec says 18x10, but real Zebra output is wider (~18x20)
-			// We also apply synthetic horizontal bold to thicken strokes
-			defaultHeight, defaultWidth = 18, 20
-		case 'E':
-			defaultHeight, defaultWidth = 28, 15
-		case 'F':
-			defaultHeight, defaultWidth = 26, 13
-		case 'G':
-			defaultHeight, defaultWidth = 60, 40
-		case 'H':
-			defaultHeight, defaultWidth = 21, 13
-		default:
-			defaultHeight, defaultWidth = 18, 10
-		}
-	}
-
-	// If height or width is 0, use defaults
-	if font.Height == 0 {
-		font.Height = defaultHeight
-	}
-	if font.Width == 0 {
-		font.Width = defaultWidth
-	}
-
+	font := scalableFont(cmd)
 	p.label.Add(&font)
 }
 
 func (p *parser) parseChangeFont(cmd sourceCommand) {
-	params := splitParams(cmd)
-	font := letterParam(params, 0, Font0)
-	height := parseInt(getParam(params, 1), 30)
-	width := parseInt(getParam(params, 2), 0)
-
-	p.label.Add(NewChangeFont(font, height, width))
+	font := changeFont(cmd)
+	p.label.Add(&font)
 }
 
 func (p *parser) parseFieldBlock(cmd sourceCommand) {

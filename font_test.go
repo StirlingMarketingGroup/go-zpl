@@ -27,6 +27,11 @@ func TestScalableFont(t *testing.T) {
 			font:    NewScalableFont(FontE, 100, 80).WithOrientation(OrientationRotated180),
 			wantZPL: "^AEI,100,80",
 		},
+		{
+			name:    "no orientation",
+			font:    &ScalableFont{Font: Font0, Height: 30, Width: 20},
+			wantZPL: "^A0,30,20",
+		},
 	}
 
 	for _, tt := range tests {
@@ -53,6 +58,31 @@ func TestChangeFont(t *testing.T) {
 			name:    "change to font B",
 			cf:      NewChangeFont(FontB, 20, 15),
 			wantZPL: "^CFB,20,15",
+		},
+		{
+			name:    "size with no font",
+			cf:      &ChangeFont{Height: 60},
+			wantZPL: "^CF,60,0",
+		},
+		{
+			name:    "font with no size",
+			cf:      &ChangeFont{Font: Font0, OmitSize: true},
+			wantZPL: "^CF0",
+		},
+		{
+			name:    "neither font nor size",
+			cf:      &ChangeFont{OmitSize: true},
+			wantZPL: "^CF",
+		},
+		{
+			name:    "a size set on a command that named none",
+			cf:      &ChangeFont{Font: Font0, Height: 60, OmitSize: true},
+			wantZPL: "^CF0,60,0",
+		},
+		{
+			name:    "a width set on a command that named no size",
+			cf:      &ChangeFont{Font: Font0, Width: 20, OmitSize: true},
+			wantZPL: "^CF0,0,20",
 		},
 	}
 

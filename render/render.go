@@ -63,14 +63,6 @@
 //   - Only font 0 is drawn with shapes traced from Zebra prints. Fonts A to
 //     E are drawn with stand-in typefaces, and every other font with font
 //     0's typeface (issue 49).
-//   - ^FW turns text whose font command asks for normal orientation, such as
-//     ^A0N (issue 73).
-//   - The font in force is not kept as a Zebra keeps it. A ^A stays in
-//     force for the fields after it. A ^A that gives no height is drawn at
-//     its font's own default height (30 dots for font 0), not at the ^CF
-//     size. A ^A of a font A to Z that gives no width is drawn at a fixed
-//     width for that font, not in proportion to its height. A ^CF or ^FW
-//     that leaves a part out sets that part back (issue 87).
 //   - A ^A@, which names a font file, and a ^A with no font letter are not
 //     read: their text is drawn in the font in force (issue 90).
 //   - Some parameters change nothing. Among them are the corner rounding of
@@ -334,19 +326,22 @@ type canvas struct {
 	homeX int
 	homeY int
 
-	// Current font settings
-	fontMgr     *fontManager
-	currentFont zpl.Font
-	fontHeight  int
-	fontWidth   int
-	fontOrient  zpl.Orientation
+	fontMgr *fontManager
+
+	// The font in force. defaultFont is what ^CF and ^FW set for every field
+	// after them: the font, the height and the width of the last ^CF, and the
+	// rotation of the last ^FW. fieldFont is the field's own ^A, which ends
+	// with the field: a part that is zero takes the default's, so it is the
+	// zero ScalableFont when the field has none, and has no Orientation when
+	// the ^A names none or a ^FW came after it.
+	defaultFont zpl.ScalableFont
+	fieldFont   zpl.ScalableFont
 
 	// Field state
-	fieldReverse   bool
-	fieldDirection zpl.Orientation // Default rotation for fields (^FW)
-	fieldBlock     zpl.Command     // the next field's *zpl.FieldBlock or *zpl.TextBlock; the later command wins
-	useBaseline    bool            // true when position set by ^FT (baseline), false for ^FO (top-left)
-	charSet        int             // ^CI. 28 is UTF-8, the default when a label sets none.
+	fieldReverse bool
+	fieldBlock   zpl.Command // the next field's *zpl.FieldBlock or *zpl.TextBlock; the later command wins
+	useBaseline  bool        // true when position set by ^FT (baseline), false for ^FO (top-left)
+	charSet      int         // ^CI. 28 is UTF-8, the default when a label sets none.
 
 	// Barcode defaults (set by ^BY)
 	barcodeModuleWidth int
@@ -376,11 +371,7 @@ func newCanvas(width, height int) (*canvas, error) {
 			faceCache:    make(map[faceCacheKey]font.Face),
 			faceCacheCJK: make(map[int]font.Face),
 		},
-		currentFont:        zpl.Font0,
-		fontHeight:         30,
-		fontWidth:          0, // Zero means proportional width
-		fontOrient:         zpl.OrientationNormal,
-		fieldDirection:     zpl.OrientationNormal,
+		defaultFont:        zpl.ScalableFont{Font: zpl.Font0, Orientation: zpl.OrientationNormal},
 		charSet:            zpl.CharSetUTF8,
 		barcodeModuleWidth: 2, // Default module width
 		barcodeHeight:      100,
@@ -408,15 +399,15 @@ func (c *canvas) processCommand(cmd zpl.Command) error { //nolint:unparam // Err
 		c.fieldJustify = v.Justification
 
 	case *zpl.ScalableFont:
-		c.currentFont = v.Font
-		c.fontHeight = v.Height
-		c.fontWidth = v.Width
-		c.fontOrient = v.Orientation
+		c.fieldFont = *v
 
 	case *zpl.ChangeFont:
-		c.currentFont = v.Font
-		c.fontHeight = v.Height
-		c.fontWidth = v.Width
+		if v.Font != 0 {
+			c.defaultFont.Font = v.Font
+		}
+		if v.NamesSize() {
+			c.defaultFont.Height, c.defaultFont.Width = v.Height, v.Width
+		}
 
 	case *zpl.FieldData:
 		// Check if there's a pending barcode waiting for data
@@ -431,7 +422,11 @@ func (c *canvas) processCommand(cmd zpl.Command) error { //nolint:unparam // Err
 		c.fieldReverse = true
 
 	case *zpl.FieldDirection:
-		c.fieldDirection = v.Orientation
+		if v.Orientation != 0 {
+			c.defaultFont.Orientation = v.Orientation
+			// A ^FW after the field's ^A turns the field: the later of the two wins.
+			c.fieldFont.Orientation = 0
+		}
 
 	case *zpl.GraphicBox:
 		c.drawBox(v)
@@ -490,7 +485,11 @@ func (c *canvas) processCommand(cmd zpl.Command) error { //nolint:unparam // Err
 		c.drawAztec(v)
 		c.endField()
 
-	// Ignore commands we don't render
+	case *zpl.GraphicSymbol, *zpl.BarcodeCode39, *zpl.BarcodeEAN13, *zpl.BarcodeUPCA, *zpl.BarcodeInterleaved2of5:
+		// Not drawn yet (issues 44 to 47), but each writes the ^FS that ends
+		// its field.
+		c.endField()
+
 	case *zpl.Comment:
 		// Comments are ignored
 
@@ -524,14 +523,16 @@ func (c *canvas) drawPendingBarcode(data string) {
 	c.pendingBarcode = nil
 }
 
-// endField clears what applies to a single field, ^FB and ^FR, once that
+// endField clears what applies to a single field, ^A, ^FB and ^FR, once that
 // field is drawn.
 func (c *canvas) endField() {
 	c.fieldBlock = nil
 	c.fieldReverse = false
+	c.fieldFont = zpl.ScalableFont{}
 }
 
-// drawText renders text at the current position using the current font settings.
+// drawText draws text at the current position in the font in force: the
+// field's ^A, and what it leaves out from the defaults that ^CF and ^FW set.
 func (c *canvas) drawText(text string) {
 	if text == "" {
 		return
@@ -542,25 +543,26 @@ func (c *canvas) drawText(text string) {
 		text, _ = textEncoding.NewDecoder().String(text)
 	}
 
-	height := c.fontHeight
-	if height == 0 {
-		height = 30
+	textFont := c.defaultFont
+	if c.fieldFont.Font != 0 {
+		textFont.Font = c.fieldFont.Font
 	}
-
-	// Font rotation (^A0R) wins. Otherwise the field direction (^FW) applies.
-	orient := c.fontOrient
-	if orient == zpl.OrientationNormal && c.fieldDirection != zpl.OrientationNormal {
-		orient = c.fieldDirection
+	if c.fieldFont.Orientation != 0 {
+		textFont.Orientation = c.fieldFont.Orientation
 	}
+	if c.fieldFont.Height != 0 || c.fieldFont.Width != 0 {
+		textFont.Height, textFont.Width = c.fieldFont.Height, c.fieldFont.Width
+	}
+	textFont.Height, textFont.Width = fontSize(textFont.Font, textFont.Height, textFont.Width)
 
 	switch block := c.fieldBlock.(type) {
 	case *zpl.FieldBlock:
 		if block.Width > 0 {
-			c.drawFieldBlock(text, block, orient, height)
+			c.drawFieldBlock(text, block, textFont)
 			return
 		}
 	case *zpl.TextBlock:
-		c.drawTextBlock(text, block, orient, height)
+		c.drawTextBlock(text, block, textFont)
 		return
 	}
 
@@ -568,13 +570,13 @@ func (c *canvas) drawText(text string) {
 	y := c.curY
 	// z = 1 right-justifies a text field that has no block. A block ignores z.
 	if c.fieldJustify == zpl.JustifyRight {
-		tw := c.fontMgr.measureTextWidth(text, c.currentFont, height, c.fontWidth)
-		switch orient {
+		tw := c.fontMgr.measureTextWidth(text, textFont.Font, textFont.Height, textFont.Width)
+		switch textFont.Orientation {
 		case zpl.OrientationRotated90:
 			if c.useBaseline {
 				y -= tw
 			} else {
-				x -= height
+				x -= textFont.Height
 			}
 		case zpl.OrientationRotated180:
 			if c.useBaseline {
@@ -586,29 +588,29 @@ func (c *canvas) drawText(text string) {
 			if c.useBaseline {
 				y += tw
 			} else {
-				x -= height
+				x -= textFont.Height
 			}
 		default:
 			x -= tw
 		}
 	}
 
-	c.fontMgr.drawText(c.img, text, x, y, c.currentFont, height, c.fontWidth, orient, c.fieldReverse, c.useBaseline)
+	c.fontMgr.drawText(c.img, text, x, y, textFont.Font, textFont.Height, textFont.Width, textFont.Orientation, c.fieldReverse, c.useBaseline)
 }
 
 // drawFieldBlock lays out a ^FB once, then maps each line into the field orientation.
 // ^FT anchors the baseline of the last possible line (maxLines-1), not line 0.
-func (c *canvas) drawFieldBlock(text string, block *zpl.FieldBlock, orient zpl.Orientation, height int) {
+func (c *canvas) drawFieldBlock(text string, block *zpl.FieldBlock, textFont zpl.ScalableFont) {
 	maxLines := max(1, block.MaxLines)
-	lines := c.layoutFieldBlockLines(text, block.Width, height)
+	lines := c.layoutFieldBlockLines(text, block.Width, textFont)
 
-	pitch := height + block.LineSpacing
+	pitch := textFont.Height + block.LineSpacing
 	x := c.curX
 	y := c.curY
 	for i, line := range lines {
 		tw := 0
 		if line != "" {
-			tw = c.fontMgr.measureTextWidth(line, c.currentFont, height, c.fontWidth)
+			tw = c.fontMgr.measureTextWidth(line, textFont.Font, textFont.Height, textFont.Width)
 		}
 		u := 0
 		switch block.Justification {
@@ -621,7 +623,7 @@ func (c *canvas) drawFieldBlock(text string, block *zpl.FieldBlock, orient zpl.O
 		i = min(i, maxLines-1)
 		back := maxLines - 1 - i
 		var lx, ly int
-		switch orient {
+		switch textFont.Orientation {
 		case zpl.OrientationRotated90:
 			lx = x + back*pitch
 			ly = y + u
@@ -648,14 +650,15 @@ func (c *canvas) drawFieldBlock(text string, block *zpl.FieldBlock, orient zpl.O
 				ly = y + i*pitch
 			}
 		}
-		c.fontMgr.drawText(c.img, line, lx, ly, c.currentFont, height, c.fontWidth, orient, c.fieldReverse, c.useBaseline)
+		c.fontMgr.drawText(c.img, line, lx, ly, textFont.Font, textFont.Height, textFont.Width, textFont.Orientation, c.fieldReverse, c.useBaseline)
 	}
 }
 
 // drawTextBlock lays out a ^TB the way a Zebra ZP 450 prints it: lines sit
 // one font height apart, \& is literal text, and whatever passes the block's
 // edge is cut off.
-func (c *canvas) drawTextBlock(text string, block *zpl.TextBlock, orient zpl.Orientation, height int) {
+func (c *canvas) drawTextBlock(text string, block *zpl.TextBlock, textFont zpl.ScalableFont) {
+	orient := textFont.Orientation
 	if block.Orientation != 0 {
 		orient = block.Orientation
 	}
@@ -680,35 +683,35 @@ func (c *canvas) drawTextBlock(text string, block *zpl.TextBlock, orient zpl.Ori
 			area = area.Sub(image.Pt(0, block.Height))
 		}
 		// An upright block prints a tenth of the font height below its origin.
-		area = area.Add(image.Pt(0, height/10))
+		area = area.Add(image.Pt(0, textFont.Height/10))
 	}
 	area = area.Add(image.Pt(c.curX, c.curY))
 	clipped := c.img.SubImage(area).(*image.RGBA)
 
-	for i, line := range c.wrapFieldBlockSegment(text, block.Width, height) {
-		down := i * height
+	for i, line := range c.wrapFieldBlockSegment(text, block.Width, textFont) {
+		down := i * textFont.Height
 		if down >= block.Height {
 			break
 		}
-		tw := c.fontMgr.measureTextWidth(line, c.currentFont, height, c.fontWidth)
+		tw := c.fontMgr.measureTextWidth(line, textFont.Font, textFont.Height, textFont.Width)
 		var lx, ly int
 		switch orient {
 		case zpl.OrientationRotated90:
-			lx, ly = area.Max.X-height-down, area.Min.Y
+			lx, ly = area.Max.X-textFont.Height-down, area.Min.Y
 		case zpl.OrientationRotated180:
-			lx, ly = area.Max.X-tw, area.Max.Y-height-down
+			lx, ly = area.Max.X-tw, area.Max.Y-textFont.Height-down
 		case zpl.OrientationRotated270:
 			lx, ly = area.Min.X+down, area.Max.Y-tw
 		default:
 			lx, ly = area.Min.X, area.Min.Y+down
 		}
-		c.fontMgr.drawText(clipped, line, lx, ly, c.currentFont, height, c.fontWidth, orient, c.fieldReverse, false)
+		c.fontMgr.drawText(clipped, line, lx, ly, textFont.Font, textFont.Height, textFont.Width, orient, c.fieldReverse, false)
 	}
 }
 
 // layoutFieldBlockLines splits text on ZPL \& hard breaks and word-wraps each
 // segment to the field block width.
-func (c *canvas) layoutFieldBlockLines(text string, width, fontHeight int) []string {
+func (c *canvas) layoutFieldBlockLines(text string, width int, textFont zpl.ScalableFont) []string {
 	// Split on literal \&; a trailing \& yields no trailing empty line.
 	segments := strings.Split(text, `\&`)
 	if len(segments) > 0 && segments[len(segments)-1] == "" {
@@ -717,7 +720,7 @@ func (c *canvas) layoutFieldBlockLines(text string, width, fontHeight int) []str
 
 	lines := make([]string, 0, len(segments))
 	for _, seg := range segments {
-		wrapped := c.wrapFieldBlockSegment(seg, width, fontHeight)
+		wrapped := c.wrapFieldBlockSegment(seg, width, textFont)
 		lines = append(lines, wrapped...)
 	}
 	return lines
@@ -726,13 +729,13 @@ func (c *canvas) layoutFieldBlockLines(text string, width, fontHeight int) []str
 // wrapFieldBlockSegment greedy word-wraps a single segment to maxWidth.
 // Breaks on spaces; a single word wider than maxWidth breaks at the last
 // character that fits.
-func (c *canvas) wrapFieldBlockSegment(text string, maxWidth, fontHeight int) []string {
+func (c *canvas) wrapFieldBlockSegment(text string, maxWidth int, textFont zpl.ScalableFont) []string {
 	if text == "" {
 		return []string{""}
 	}
 
 	measure := func(s string) int {
-		return c.fontMgr.measureTextWidth(s, c.currentFont, fontHeight, c.fontWidth)
+		return c.fontMgr.measureTextWidth(s, textFont.Font, textFont.Height, textFont.Width)
 	}
 
 	// Fast path: already fits

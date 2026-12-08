@@ -1062,6 +1062,8 @@ func TestFieldLeavesNextFieldAlone(t *testing.T) {
 		{name: "reverse field with nothing to draw", field: "^FO10,10^FR^FN1^FS"},
 		{name: "field block with nothing to draw", field: "^FO10,10^FB20,1^FN1^FS"},
 		{name: "text block with nothing to draw", field: "^FO10,10^TBN,20,20^FN1^FS"},
+		{name: "font", field: "^FO10,10^A0R,20,20^FDSmall^FS"},
+		{name: "font with nothing to draw", field: "^FO10,10^A0R,20,20^FS"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1069,6 +1071,193 @@ func TestFieldLeavesNextFieldAlone(t *testing.T) {
 				t.Error("the text field draws differently after this field than it does alone")
 			}
 		})
+	}
+}
+
+// The text of a field is drawn in the font that Field.Font reports for it.
+// Each label ends with the field ^FO50,50...^FDHHHH^FS, and a field before it
+// draws a space or nothing.
+func TestTextIsDrawnInFieldFont(t *testing.T) {
+	for _, src := range []string{
+		"^XA^CF0,60^FO50,300^A0N,20,20^FD ^FS^FO50,50^FDHHHH^FS^XZ",
+		"^XA^FO50,300^A0R,30,30^FD ^FS^FO50,50^FDHHHH^FS^XZ",
+		"^XA^FO50,300^A0R,30,30^FS^FO50,50^FDHHHH^FS^XZ",
+		"^XA^CF0,60^FO50,50^A0N^FDHHHH^FS^XZ",
+		"^XA^FO50,50^AEN,56^FDHHHH^FS^XZ",
+		"^XA^FO50,50^A0N,,40^FDHHHH^FS^XZ",
+		"^XA^CF0,60^CF0^FO50,50^FDHHHH^FS^XZ",
+		"^XA^CFD,40^CF,20^FO50,50^FDHHHH^FS^XZ",
+		"^XA^FWR^FW,1^FO50,50^A0,30,30^FDHHHH^FS^XZ",
+		"^XA^FWR^FO50,50^A0N,40,40^FDHHHH^FS^XZ",
+		"^XA^FWR^FO50,50^A0,40,40^FDHHHH^FS^XZ",
+		"^XA^FO50,50^A0N,40,40^FWB^FDHHHH^FS^XZ",
+		"^XA^CF,0,0,0^FO50,50^AdN,0,0^FDHHHH^FS^XZ",
+		"^XA^FO50,50^AFN,0,0^FDHHHH^FS^XZ",
+		"^XA^FWR^FO50,50^A0N,40,40^FW,1^FDHHHH^FS^XZ",
+		"^XA^FO50,50^A0N,30,30^TBR,120,80^FB120,1^FDHHHH^FS^XZ",
+		"^XA^CFD,40^FO50,50^FB300,2^FDHHHH^FS^XZ",
+		"^XA^CF0,30,20^FO50,50^AEN^CFB,56,30^FDHHHH^FS^XZ",
+	} {
+		t.Run(src, func(t *testing.T) {
+			label, err := zpl.Parse(src)
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			fields := label.Fields()
+			font := fields[len(fields)-1].Font.ZPL()
+			// Under ^CF,0,0,0 a ^A's sizes of 0 stay 0, as they are in Field.Font.
+			if !imagesEqual(renderLabel(t, src), renderLabel(t, "^XA^CF,0,0,0^FO50,50"+font+"^FDHHHH^FS^XZ")) {
+				t.Errorf("the text is not drawn in its field's font, %s", font)
+			}
+		})
+	}
+}
+
+// A height that no command gives follows the width, in the proportions of the
+// font's standard size. A ^A that gives no size takes the ^CF's, and with no
+// size anywhere the text is the font's standard size.
+func TestMissingFontHeightFollowsTheWidth(t *testing.T) {
+	for _, tt := range []struct{ src, same string }{
+		{"^FO50,50^AEN,,30", "^FO50,50^AEN,56,30"},
+		{"^FO50,50^A0N,,40", "^FO50,50^A0N,40,40"},
+		{"^CF0,,40^FO50,50", "^FO50,50^A0N,40,40"},
+		{"^CF0,60^FO50,50^A0N", "^FO50,50^A0N,60,60"},
+		{"^CF,0,0,0^FO50,50^AdN,0,0", "^FO50,50^AdN,18,20"},
+		{"^FO50,50^AdN", "^FO50,50^AdN,18,20"},
+		{"^CFD,60,40^CF,0,0^FO50,50", "^FO50,50^AdN,18,20"},
+		{"^FO50,50", "^FO50,50^A0N,30,30"},
+		// Right-justified text turned 270° under ^FO, and a ^TB turned 180°,
+		// are placed by the height of the font in force.
+		{"^CF0,40^FO200,100,1^A0B", "^FO200,100,1^A0B,40,40"},
+		{"^CF0,40^FO50,200^A0N^TBI,200,80", "^FO50,200^A0N,40,40^TBI,200,80"},
+	} {
+		t.Run(tt.src, func(t *testing.T) {
+			if !imagesEqual(renderLabel(t, "^XA"+tt.src+"^FDHHHH^FS^XZ"), renderLabel(t, "^XA"+tt.same+"^FDHHHH^FS^XZ")) {
+				t.Errorf("%s draws differently from %s", tt.src, tt.same)
+			}
+		})
+	}
+}
+
+// A ^A that gives only a height draws its text as wide as that height makes
+// it: at twice the height, twice as wide.
+func TestMissingFontWidthFollowsTheHeight(t *testing.T) {
+	for _, font := range []string{"^AEN", "^AAN"} {
+		t.Run(font, func(t *testing.T) {
+			small := darkBounds(t, "^XA^FO50,50"+font+",28^FDHHHH^FS^XZ").Dx()
+			large := darkBounds(t, "^XA^FO50,50"+font+",56^FDHHHH^FS^XZ").Dx()
+			if small == 0 || large < 2*small-4 || large > 2*small+4 {
+				t.Errorf("HHHH is %d dots wide at height 28 and %d at height 56, want twice as wide", small, large)
+			}
+		})
+	}
+}
+
+func TestFontSize(t *testing.T) {
+	tests := []struct {
+		font                  zpl.Font
+		height, width         int
+		wantHeight, wantWidth int
+	}{
+		{zpl.FontA, 0, 0, 9, 5},
+		{zpl.FontB, 0, 0, 11, 7},
+		{zpl.FontC, 0, 0, 18, 20},
+		{zpl.FontD, 0, 0, 18, 20},
+		{zpl.FontE, 0, 0, 28, 15},
+		{zpl.FontF, 0, 0, 26, 13},
+		{zpl.FontG, 0, 0, 60, 40},
+		{zpl.FontH, 0, 0, 21, 13},
+		{zpl.FontP, 0, 0, 18, 10},
+		{zpl.Font0, 0, 0, 30, 30},
+		{'@', 0, 0, 30, 30},
+		{zpl.FontB, 0, 10, 16, 10},
+		{zpl.Font0, 0, 40, 40, 40},
+		{zpl.FontE, 56, 0, 56, 0},
+		{zpl.FontA, 20, 8, 20, 8},
+	}
+	for _, tt := range tests {
+		t.Run(fmt.Sprintf("%c %d %d", tt.font, tt.height, tt.width), func(t *testing.T) {
+			height, width := fontSize(tt.font, tt.height, tt.width)
+			if height != tt.wantHeight || width != tt.wantWidth {
+				t.Errorf("fontSize = %d, %d, want %d, %d", height, width, tt.wantHeight, tt.wantWidth)
+			}
+		})
+	}
+}
+
+// Under ^FWR a ^A that names N stays upright, and one that names no
+// orientation turns. A ^FW written after the field's ^A turns the field: the
+// later of the two wins (issue 73).
+func TestFieldDirectionAndFontOrientation(t *testing.T) {
+	for _, tt := range []struct {
+		src    string
+		turned bool
+	}{
+		{"^FWR^FO300,300^A0N,40,40", false},
+		{"^FWR^FO300,300^A0,40,40", true},
+		{"^FO300,300^A0N,40,40^FWB", true},
+		{"^FO300,300^FWB^A0N,40,40", false},
+	} {
+		t.Run(tt.src, func(t *testing.T) {
+			got := darkBounds(t, "^XA"+tt.src+"^FDABCDEFGH^FS^XZ")
+			if got.Empty() || (got.Dy() > got.Dx()) != tt.turned {
+				t.Errorf("the text is %d dots wide and %d high, want it turned: %v", got.Dx(), got.Dy(), tt.turned)
+			}
+		})
+	}
+}
+
+// A field the renderer does not draw yet still ends with its ^FS, so a ^A or
+// a ^FR before it does not reach the next field.
+func TestUndrawnFieldEndsItsField(t *testing.T) {
+	render := func(t *testing.T, label *zpl.Label) image.Image {
+		t.Helper()
+		img, err := New(zpl.DPI203).WithSize(400, 400).Render(label)
+		if err != nil {
+			t.Fatalf("render: %v", err)
+		}
+		return img
+	}
+	want := render(t, zpl.NewLabel().Add(zpl.NewFieldOrigin(10, 200)).Add(zpl.NewFieldData("HHHH")))
+
+	tests := []struct {
+		name    string
+		setting zpl.Command
+		undrawn zpl.Command
+	}{
+		{"font before a Code 39", zpl.NewScalableFont(zpl.Font0, 60, 60), zpl.NewBarcodeCode39("123", 50)},
+		{"font before an EAN-13", zpl.NewScalableFont(zpl.Font0, 60, 60), zpl.NewBarcodeEAN13("123456789012", 50)},
+		{"font before a UPC-A", zpl.NewScalableFont(zpl.Font0, 60, 60), zpl.NewBarcodeUPCA("12345678901", 50)},
+		{"font before an Interleaved 2 of 5", zpl.NewScalableFont(zpl.Font0, 60, 60), zpl.NewBarcodeInterleaved2of5("1234", 50)},
+		{"font before a symbol", zpl.NewScalableFont(zpl.Font0, 60, 60), zpl.NewGraphicSymbol(zpl.SymbolCopyright, 20, 20)},
+		{"reverse before a Code 39", zpl.NewFieldReverse(), zpl.NewBarcodeCode39("123", 50)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			label := zpl.NewLabel().
+				Add(zpl.NewFieldOrigin(10, 10)).Add(tt.setting).Add(tt.undrawn).
+				Add(zpl.NewFieldOrigin(10, 200)).Add(zpl.NewFieldData("HHHH"))
+			if !imagesEqual(render(t, label), want) {
+				t.Error("the text after this field draws differently than it does alone")
+			}
+		})
+	}
+}
+
+// A ^FW after a field's ^A turns the field, and the render leaves the ^A of
+// a built label as it was built.
+func TestRenderLeavesBuiltFontUnchanged(t *testing.T) {
+	label := zpl.NewLabel().
+		Add(zpl.NewFieldOrigin(50, 50)).
+		Add(zpl.NewScalableFont(zpl.Font0, 40, 40)).
+		Add(zpl.NewFieldDirection(zpl.OrientationRotated270)).
+		Add(zpl.NewFieldData("HHHH"))
+	want := label.ZPL()
+	if _, err := New(zpl.DPI203).Render(label); err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	if got := label.ZPL(); got != want {
+		t.Errorf("ZPL after render\n got %q\nwant %q", got, want)
 	}
 }
 

@@ -1005,49 +1005,28 @@ func (p *parser) parseBarcodeCode128(cmd sourceCommand) {
 func (p *parser) parseBarcodeQR(cmd sourceCommand) {
 	// ^BQ command for QR Code
 	// Format: ^BQa,b,c where a=orientation, b=model (1-2), c=magnification (1-10)
-	// Data format: ^FD[error_correction][mode],[data]^FS
+	// Data format: ^FD[mixed_mode,][error_correction][mode],[data]^FS
 	// e.g., ^FDMA,HelloWorld^FS means Medium error correction, Auto mode, data "HelloWorld"
 	params := splitParams(cmd)
 	orient := letterParam(params, 0, OrientationNormal)
 	model := QRCodeModel(parseInt(getParam(params, 1), 2))
-	magnification := parseInt(getParam(params, 2), 3)
+	// With no magnification the printer picks one by its resolution, and 0
+	// leaves the choice to the renderer.
+	magnification := parseInt(getParam(params, 2), 0)
 
-	// Default error correction
-	errorCorrection := QRCodeECMedium
-
-	var data string
-	var manualInput bool
-
-	if fieldData, ok := p.readBarcodeFieldData(); ok {
-		// Parse the QR data format: [error_correction][mode],[data]
-		// e.g., "MA,HelloWorld" or "HA,https://example.com"
-		if len(fieldData) >= 3 && fieldData[2] == ',' {
-			// First char is error correction level
-			switch fieldData[0] {
-			case 'H':
-				errorCorrection = QRCodeECHigh
-			case 'Q':
-				errorCorrection = QRCodeECQuartile
-			case 'M':
-				errorCorrection = QRCodeECMedium
-			case 'L':
-				errorCorrection = QRCodeECLow
-			}
-			// Second char is the data input: A is automatic, M is manual
-			manualInput = fieldData[1] == 'M'
-			// Data starts after the comma
-			data = fieldData[3:]
-		} else {
-			// No prefix, use raw data
-			data = fieldData
-		}
-	}
+	fieldData, _ := p.readBarcodeFieldData()
+	mixedMode, switches, data := readQRFieldData(fieldData)
+	errorCorrection, manualInput := readQRSwitches(switches)
 
 	bc := NewBarcodeQR(data, magnification).
 		WithOrientation(orient).
 		WithModel(model).
 		WithErrorCorrection(errorCorrection)
 	bc.ManualInput = manualInput
+	bc.MixedMode = mixedMode
+	if switches != bc.standardSwitches() {
+		bc.RawSwitches = switches
+	}
 
 	p.label.Add(bc)
 }

@@ -49,8 +49,8 @@ const (
 	FieldGraphic
 	// FieldBarcode is a field with a barcode command, such as ^BC or ^BQ. Its
 	// data is what the barcode command reads: for a QR code, the switches
-	// and the comma before what the symbol holds. ^BY is not a barcode
-	// command: it sets the defaults of the barcodes after it.
+	// before what the symbol holds too. ^BY is not a barcode command: it
+	// sets the defaults of the barcodes after it.
 	FieldBarcode
 	// FieldRFID is a field with a ^RF command. Its data is written to an RFID
 	// tag or read from one, and does not print.
@@ -136,7 +136,7 @@ type Field struct {
 	// holds the caret, STX, ETX or SI.
 	HexIndicator byte
 	// Data is the text of the field's ^FD or ^FV command, with ^FH escapes
-	// decoded. For a QR code it includes the switches before the comma.
+	// decoded. For a QR code it includes the switches.
 	Data string
 	// DataPos and DataEnd are where the data is in the text that [Label.ZPL]
 	// returns: label.ZPL()[field.DataPos:field.DataEnd] is the data as
@@ -241,8 +241,10 @@ func (l *Label) Fields() []Field {
 // caret is an error too.
 //
 // Data is the whole text of the data command, as Fields returns it. For a QR
-// code it starts with the switches and a comma: "MA,https://example.com".
-// That comma is part of the data: a ^CD does not change it.
+// code it starts with the switches: any mixed mode switch, then three
+// characters for the error correction level, the data input and a comma, as
+// in "MA,https://example.com". That comma is part of the data: a ^CD does
+// not change it.
 func (l *Label) SetFieldData(index int, data string) error {
 	if !l.writesSource() {
 		return errNotParsed

@@ -52,10 +52,11 @@
 //   - A Code 128's interpretation line is sized by the bar height, not by
 //     the module width, and a ^A before the ^BC does not change its font
 //     (issue 121).
-//   - A QR code (^BQ) with manual data input or mixed mode is drawn with its
-//     switch characters as data (issue 80).
 //   - A QR code at a ^FT is drawn with its last row on the point's row. A
 //     Zebra printed one 6.2 dots higher (issue 122).
+//   - A QR code is drawn with mask 0. A Zebra picked another mask for 5 of
+//     the 16 QR codes we printed, by a rule not yet known. Such a code reads
+//     back the same, but its modules differ from the print (issue 128).
 //   - A compressed binary graphic (^GFC) is not drawn: Zebra has not
 //     published its compression (issue 86). Neither is a graphic recalled
 //     with ^XG or ^IM (issue 48).
@@ -119,8 +120,9 @@ const MaxDots = 100_000_000
 type Renderer struct {
 	// DPI is the printer resolution (203, 300, or 600 dots per inch); zero means
 	// DPI203. It sizes the default 4×6 inch canvas when neither the renderer nor
-	// the label sets a size, and a MaxiCode (^BD), which has a fixed size in
-	// millimetres. ZPL coordinates are already in dots and are not scaled.
+	// the label sets a size, a MaxiCode (^BD), which has a fixed size in
+	// millimetres, and the modules of a QR code (^BQ) with no magnification.
+	// ZPL coordinates are already in dots and are not scaled.
 	DPI zpl.DPI
 
 	// Width is the label width in dots. If zero, uses the label's configured width.
@@ -333,7 +335,8 @@ type canvas struct {
 	homeX int
 	homeY int
 
-	// The printer's resolution. A MaxiCode has a fixed size in millimetres.
+	// The printer's resolution. A MaxiCode has a fixed size in millimetres,
+	// and a QR code with no magnification takes its module size from it.
 	dpi zpl.DPI
 
 	fontMgr *fontManager

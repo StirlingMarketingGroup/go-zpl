@@ -2,6 +2,7 @@ package zpl
 
 import (
 	"bytes"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -110,27 +111,208 @@ func TestBarcodeQRWithOptions(t *testing.T) {
 	}
 }
 
-// The data input switch of a QR code is read from the field data and written
-// back with it.
+// The switches of a QR code are read from the field data and written back
+// with it.
 func TestBarcodeQRDataInput(t *testing.T) {
 	tests := []struct {
 		fieldData   string
 		manualInput bool
 		data        string
+		mixedMode   *QRMixedMode
 	}{
-		{"MA,AC-42", false, "AC-42"},
-		{"QM,AAC-42", true, "AAC-42"},
-		{"MM,B0004ABCD", true, "B0004ABCD"},
+		{"MA,AC-42", false, "AC-42", nil},
+		{"QM,AAC-42", true, "AAC-42", nil},
+		{"MM,B0004ABCD", true, "B0004ABCD", nil},
+		{"D03048F,LM,N0123456789,A12AABB,B0006qrcode", true, "N0123456789,A12AABB,B0006qrcode", &QRMixedMode{Code: 3, Divisions: 4, Parity: 0x8F}},
+		{"D03040C,LA,012345678912AABBqrcode", false, "012345678912AABBqrcode", &QRMixedMode{Code: 3, Divisions: 4, Parity: 0x0C}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.fieldData, func(t *testing.T) {
 			label := mustParse(t, "^XA^FO0,0^BQN,2,5^FD"+tt.fieldData+"^FS^XZ")
 			qr, ok := label.Commands()[1].(*BarcodeQR)
-			if !ok || qr.ManualInput != tt.manualInput || qr.Data != tt.data {
-				t.Fatalf("parsed %#v, want manual input %t and data %q", label.Commands()[1], tt.manualInput, tt.data)
+			if !ok || qr.ManualInput != tt.manualInput || qr.Data != tt.data || !reflect.DeepEqual(qr.MixedMode, tt.mixedMode) {
+				t.Fatalf("parsed %#v, want manual input %t, data %q and mixed mode %#v", label.Commands()[1], tt.manualInput, tt.data, tt.mixedMode)
 			}
 			if got, want := qr.ZPL(), "^BQN,2,5^FD"+tt.fieldData+"^FS"; got != want {
 				t.Errorf("ZPL() = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// A Zebra takes the first three characters of a QR code's field data, after
+// any mixed mode switch, as its error correction level, its data input and a
+// comma, whatever they are: it prints ^FDAC-42 as 42
+// (testdata/visual/qr_switches). A letter that is no level is level M, and
+// one that is not M is automatic input. The ZPL method writes the characters
+// back as they were, and empty field data as MA, which draws nothing too.
+func TestBarcodeQRSwitchesAreTheFirstThreeCharacters(t *testing.T) {
+	tests := []struct {
+		fieldData   string
+		level       QRCodeErrorCorrection
+		manualInput bool
+		data        string
+		mixedMode   *QRMixedMode
+		zpl         string
+	}{
+		{"AC-42", QRCodeECMedium, false, "42", nil, "AC-42"},
+		{"HM;N1", QRCodeECHigh, true, "N1", nil, "HM;N1"},
+		{"D03048F,AC-42", QRCodeECMedium, false, "42", &QRMixedMode{Code: 3, Divisions: 4, Parity: 0x8F}, "D03048F,AC-42"},
+		{"LA", QRCodeECLow, false, "", nil, "LA"},
+		{"Q", QRCodeECQuartile, false, "", nil, "Q"},
+		{"", QRCodeECMedium, false, "", nil, "MA,"},
+		// Not a mixed mode switch, so "D0X" are the switches.
+		{"D0X048F,LA,X", QRCodeECMedium, false, "048F,LA,X", nil, "D0X048F,LA,X"},
+		{"D03X48F,LA,X", QRCodeECMedium, false, "X48F,LA,X", nil, "D03X48F,LA,X"},
+		{"D03048G,LA,X", QRCodeECMedium, false, "048G,LA,X", nil, "D03048G,LA,X"},
+		{"D03048F;LA,X", QRCodeECMedium, false, "048F;LA,X", nil, "D03048F;LA,X"},
+		{"D+3048F,LA,X", QRCodeECMedium, false, "048F,LA,X", nil, "D+3048F,LA,X"},
+		{"D0304", QRCodeECMedium, false, "04", nil, "D0304"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.fieldData, func(t *testing.T) {
+			label := mustParse(t, "^XA^FO0,0^BQN,2,5^FD"+tt.fieldData+"^FS^XZ")
+			qr, ok := label.Commands()[1].(*BarcodeQR)
+			if !ok || qr.ErrorCorrection != tt.level || qr.ManualInput != tt.manualInput || qr.Data != tt.data || !reflect.DeepEqual(qr.MixedMode, tt.mixedMode) {
+				t.Fatalf("parsed %#v, want level %c, manual input %t, data %q and mixed mode %#v", label.Commands()[1], tt.level, tt.manualInput, tt.data, tt.mixedMode)
+			}
+			if got, want := qr.ZPL(), "^BQN,2,5^FD"+tt.zpl+"^FS"; got != want {
+				t.Errorf("ZPL() = %q, want %q", got, want)
+			}
+		})
+	}
+
+	t.Run("standard switches", func(t *testing.T) {
+		qr, ok := mustParse(t, "^XA^FO0,0^BQN,2,5^FDHM,N1^FS^XZ").Commands()[1].(*BarcodeQR)
+		if !ok || qr.RawSwitches != "" {
+			t.Errorf("parsed %#v, want no RawSwitches", qr)
+		}
+	})
+}
+
+// The mixed mode switch is written with two digits for each number and the
+// parity in upper case. A number that two digits cannot hold is written as
+// the nearest they can, which reads back as a switch that is still out of
+// range.
+func TestBarcodeQRMixedModeZPL(t *testing.T) {
+	tests := []struct {
+		mixedMode QRMixedMode
+		want      string
+	}{
+		{QRMixedMode{Code: 3, Divisions: 4, Parity: 0x8f}, "D03048F,MA,X"},
+		{QRMixedMode{Code: 16, Divisions: 16, Parity: 0x0c}, "D16160C,MA,X"},
+		{QRMixedMode{Code: 100, Divisions: 2}, "D990200,MA,X"},
+		{QRMixedMode{Code: -10, Divisions: 2}, "D000200,MA,X"},
+		{QRMixedMode{Code: 1, Divisions: 100}, "D019900,MA,X"},
+		{QRMixedMode{Code: 1, Divisions: -1}, "D010000,MA,X"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.want, func(t *testing.T) {
+			qr := NewBarcodeQR("X", 5)
+			qr.MixedMode = &tt.mixedMode
+			if got, want := qr.ZPL(), "^BQN,2,5^FD"+tt.want+"^FS"; got != want {
+				t.Fatalf("ZPL() = %q, want %q", got, want)
+			}
+			parsed, ok := mustParse(t, "^XA^FO0,0"+qr.ZPL()+"^XZ").Commands()[1].(*BarcodeQR)
+			if !ok || parsed.MixedMode == nil || parsed.Data != "X" {
+				t.Errorf("%q reads back as %#v, want a mixed mode switch and the data X", qr.ZPL(), parsed)
+			}
+		})
+	}
+
+	t.Run("lower case parity", func(t *testing.T) {
+		qr, ok := mustParse(t, "^XA^FO0,0^BQN,2,5^FDD03048f,LA,X^FS^XZ").Commands()[1].(*BarcodeQR)
+		if !ok {
+			t.Fatal("parsed no QR code")
+		}
+		if got, want := qr.ZPL(), "^BQN,2,5^FDD03048F,LA,X^FS"; got != want {
+			t.Errorf("ZPL() = %q, want %q", got, want)
+		}
+	})
+}
+
+// A ^BQ with no magnification leaves it to the printer: it is read as 0 and
+// written back without one.
+func TestBarcodeQRNoMagnification(t *testing.T) {
+	const src = "^BQN,2^FDMA,X^FS"
+	label := mustParse(t, "^XA^FO0,0"+src+"^XZ")
+	qr, ok := label.Commands()[1].(*BarcodeQR)
+	if !ok || qr.MagnificationFactor != 0 {
+		t.Fatalf("parsed %#v, want magnification 0", label.Commands()[1])
+	}
+	if got := qr.ZPL(); got != src {
+		t.Errorf("ZPL() = %q, want %q", got, src)
+	}
+}
+
+// The ZPL method writes field data that reads back as the barcode. It writes
+// RawSwitches, the switch characters as a label wrote them, only while they
+// do, and the standard switches otherwise, with M for a level that is none
+// of the four.
+func TestBarcodeQRFieldDataReadsBack(t *testing.T) {
+	mixedMode := &QRMixedMode{Code: 3, Divisions: 4, Parity: 0x8F}
+	tests := []struct {
+		name  string
+		qr    BarcodeQR
+		want  string
+		level QRCodeErrorCorrection // the level the field data reads back as
+	}{
+		{"raw switches", BarcodeQR{ErrorCorrection: 'M', RawSwitches: "AC-", Data: "42"}, "AC-42", 'M'},
+		{"raw switches of another level", BarcodeQR{ErrorCorrection: 'H', RawSwitches: "AC-", Data: "42"}, "HA,42", 'H'},
+		{"raw switches of another data input", BarcodeQR{ErrorCorrection: 'M', ManualInput: true, RawSwitches: "AC-", Data: "N1"}, "MM,N1", 'M'},
+		{"one raw switch and no data", BarcodeQR{ErrorCorrection: 'Q', RawSwitches: "Q"}, "Q", 'Q'},
+		{"one raw switch and data", BarcodeQR{ErrorCorrection: 'Q', RawSwitches: "Q", Data: "N123"}, "QA,N123", 'Q'},
+		{"two raw switches and data", BarcodeQR{ErrorCorrection: 'L', RawSwitches: "LA", Data: "HELLO"}, "LA,HELLO", 'L'},
+		{"raw switches longer than three", BarcodeQR{ErrorCorrection: 'M', RawSwitches: "MA,EXTRA", Data: "HELLO"}, "MA,HELLO", 'M'},
+		{"raw switches that make a mixed mode switch", BarcodeQR{ErrorCorrection: 'M', RawSwitches: "D03", Data: "048F,LA,X"}, "MA,048F,LA,X", 'M'},
+		{"raw switches that read back after the mixed mode switch they make", BarcodeQR{ErrorCorrection: 'M', RawSwitches: "D03", Data: "0480,D03rest"}, "MA,0480,D03rest", 'M'},
+		{"the same after a mixed mode switch", BarcodeQR{ErrorCorrection: 'M', MixedMode: mixedMode, RawSwitches: "D01", Data: "02AB,X"}, "D03048F,D0102AB,X", 'M'},
+		{"no level", BarcodeQR{Data: "42"}, "MA,42", 'M'},
+		{"a level that is no letter", BarcodeQR{ErrorCorrection: 'é', ManualInput: true, Data: "N42"}, "MM,N42", 'M'},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			qr := tt.qr
+			qr.Orientation, qr.Model, qr.MagnificationFactor = OrientationNormal, QRCodeModel2, 5
+			if got, want := qr.ZPL(), "^BQN,2,5^FD"+tt.want+"^FS"; got != want {
+				t.Fatalf("ZPL() = %q, want %q", got, want)
+			}
+			back, ok := mustParse(t, "^XA^FO0,0"+qr.ZPL()+"^XZ").Commands()[1].(*BarcodeQR)
+			if !ok || back.ErrorCorrection != tt.level || back.ManualInput != qr.ManualInput ||
+				back.Data != qr.Data || !reflect.DeepEqual(back.MixedMode, qr.MixedMode) {
+				t.Errorf("%q reads back as %#v, want level %c and the rest of %#v", qr.ZPL(), back, tt.level, qr)
+			}
+		})
+	}
+}
+
+// A parsed QR code writes its source as it was, until a builder method
+// changes the label. Then the label is written from its commands, and each
+// QR code reads back as the same barcode.
+func TestBarcodeQRRewrite(t *testing.T) {
+	tests := []string{
+		"AC-42",
+		"",
+		"D03048F,AC-42",
+		"MA,AC-42",
+		"D03048F,LM,N0123456789,A12AABB,B0006qrcode",
+		"D0X048F,LA,X",
+	}
+	for _, fieldData := range tests {
+		t.Run(fieldData, func(t *testing.T) {
+			src := "^XA^FO0,0^BQN,2,5^FD" + fieldData + "^FS^XZ"
+			label := mustParse(t, src)
+			if got := label.ZPL(); got != src {
+				t.Fatalf("unchanged, the label writes %q, want its source %q", got, src)
+			}
+			parsed := label.Commands()[1]
+			label.SetSizeDots(400, 300)
+			rewritten := mustParse(t, label.ZPL())
+			if rewritten.Height() != 300 {
+				t.Fatalf("%q is not written from the commands: it has no size", label.ZPL())
+			}
+			if got := rewritten.Commands()[len(rewritten.Commands())-1]; !reflect.DeepEqual(got, parsed) {
+				t.Errorf("%q reads back as %#v, want %#v", label.ZPL(), got, parsed)
 			}
 		})
 	}

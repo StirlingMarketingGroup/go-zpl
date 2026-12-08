@@ -51,7 +51,7 @@ const defaultZPL = `^XA
 
 ^FO50,100
 ^BQN,2,5
-^FDMM,Ahttps://github.com/StirlingMarketingGroup/go-zpl^FS
+^FDMA,https://github.com/StirlingMarketingGroup/go-zpl^FS
 
 ^FO250,50
 ^A0N,25,25
@@ -71,7 +71,7 @@ const examples = {
 
 ^FO50,100
 ^BQN,2,5
-^FDMM,Ahttps://github.com/StirlingMarketingGroup/go-zpl^FS
+^FDMA,https://github.com/StirlingMarketingGroup/go-zpl^FS
 
 ^FO250,50
 ^A0N,25,25
@@ -252,7 +252,7 @@ FFFFFFFFFFFFFFFFFFFFFFFFFFFFF00C1B6C00
 ^FO220,250^BC^FD012345678905^FS
 
 ^FX QR code for product page
-^FO50,380^BQN,2,3^FDMM,Ahttps://example.com/product/wm-2024^FS
+^FO50,380^BQN,2,3^FDMA,https://example.com/product/wm-2024^FS
 
 ^FX Product details
 ^CF0,25
@@ -283,7 +283,7 @@ FFFFFFFFFFFFFFFFFFFFFFFFFFFFF00C1B6C00
 ^FO50,175^GB710,3,3^FS
 
 ^FX Contact QR Code (vCard format)
-^FO50,200^BQN,2,4^FDMM,ABEGIN:VCARD
+^FO50,200^BQN,2,4^FDMA,BEGIN:VCARD
 VERSION:3.0
 N:Smith;Jane
 FN:Jane Smith
@@ -500,7 +500,7 @@ END:VCARD^FS
 
 ^FX QR Code
 ^FO500,70^FDQR Code:^FS
-^FO500,95^BQN,2,4^FDMM,Ahttps://go-zpl.dev^FS
+^FO500,95^BQN,2,4^FDMA,https://go-zpl.dev^FS
 
 ^FX DataMatrix
 ^FO50,250^FDDataMatrix:^FS

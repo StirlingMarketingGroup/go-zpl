@@ -60,10 +60,12 @@ FUZZTIME ?= 30s
 # tests, which "make test" runs. The first fuzz test that fails stops the
 # run, and go test saves the input it found in the package's
 # testdata/fuzz/<test>/.
-# -fuzzminimizetime 1s is how long go test may try to shrink one input. It
-# shrinks every input that reaches new code, and a run that starts from the
-# seeds finds many. With go's 60 seconds a try, a short run shrinks inputs
-# until its time is up and fuzzes little.
+# -fuzzminimizetime 1s: go test tries to shrink each input it finds that
+# reaches new code, not only one that fails, and a run that starts from the
+# seeds finds hundreds. This is the time it may spend on one of them. Go's
+# own limit is 60 seconds, and with it a 30 second run spends its time
+# shrinking. The same limit holds for a failing input, so a saved one can be
+# far longer than it needs to be: AGENTS.md says how to shrink it.
 # Each list goes through a variable, so that set -e stops the run when the
 # go command that makes it fails: in a for list, that failure is lost.
 fuzz:

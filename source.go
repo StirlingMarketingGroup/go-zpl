@@ -3,6 +3,8 @@ package zpl
 import (
 	"errors"
 	"fmt"
+	"reflect"
+	"slices"
 	"strings"
 )
 
@@ -19,6 +21,9 @@ type parsedSource struct {
 	xaStart   int           // offset of the block's ^XA in text; -1 when the text has no block
 	xzStart   int           // offset of its ^XZ; len(text) when the block has none
 	xzEnd     int           // end of the ^XZ command; len(text) when the block has none
+
+	partPrefixes commandPrefixes // the prefixes in force at partStart
+	xzPrefixes   commandPrefixes // the prefixes in force at xzStart
 }
 
 var errNotParsed = errors.New("zpl: the label has no source to edit: it was built, or it was changed after it was parsed")
@@ -26,7 +31,10 @@ var errNotParsed = errors.New("zpl: the label has no source to edit: it was buil
 // Field is one field of a parsed label: the commands from its first field
 // command through ^FS.
 type Field struct {
-	// ZPL is the field as written, with the line break after its ^FS.
+	// ZPL is the field as written: its commands through ^FS, and the text
+	// after the ^FS up to its last byte that is not white space. When a line
+	// break follows, ZPL also holds the spaces and tabs up to it and the line
+	// break itself.
 	ZPL string
 	// Data is the text of the field's ^FD or ^FV command, with ^FH escapes
 	// decoded. For a QR code it includes the switches before the comma.
@@ -66,10 +74,13 @@ func (l *Label) Fields() []Field {
 // every other byte of the label as it is. An empty string blanks the field:
 // it keeps its commands and prints nothing.
 //
-// When the field has a ^FH, control characters, ^, ~ and the ^FH indicator in
-// data are written as hex escapes, so data read from Fields can be written
-// back. When it has none, data that holds ^ is an error: the caret would
-// start a command.
+// When the field has a ^FH, control characters, the caret, the tilde and the
+// ^FH indicator in data are written as hex escapes, so data read from Fields
+// can be written back. When it has none, data that holds the caret is an
+// error: the caret would start a command. The caret is ^ and the tilde is ~,
+// unless a ^CC or ^CT before the data changed them. After a ^CC that made the
+// caret the ^FH indicator or a hex digit, data whose escapes would hold the
+// caret is an error too.
 //
 // Data is the whole text of the data command, as Fields returns it. For a QR
 // code it starts with the switches and a comma: "MA,https://example.com".
@@ -86,8 +97,8 @@ func (l *Label) SetFieldData(index int, data string) error {
 	}
 
 	if field.hexIndicator == 0 {
-		if strings.Contains(data, "^") {
-			return fmt.Errorf("zpl: field %d has no ^FH, so its data cannot hold ^", index)
+		if strings.IndexByte(data, field.dataPrefixes.caret) >= 0 {
+			return fmt.Errorf("zpl: field %d has no ^FH, so its data cannot hold %c", index, field.dataPrefixes.caret)
 		}
 		l.spliceSource(field.dataStart, field.dataEnd, data)
 		return nil
@@ -95,7 +106,7 @@ func (l *Label) SetFieldData(index int, data string) error {
 
 	var escaped strings.Builder
 	for i := 0; i < len(data); i++ {
-		if data[i] < 0x20 || data[i] == 0x7f || data[i] == '^' || data[i] == '~' || data[i] == field.hexIndicator {
+		if data[i] < 0x20 || data[i] == 0x7f || data[i] == field.dataPrefixes.caret || data[i] == field.dataPrefixes.tilde || data[i] == field.hexIndicator {
 			escaped.WriteByte(field.hexIndicator)
 			escaped.WriteByte(hexDigits[data[i]>>4])
 			escaped.WriteByte(hexDigits[data[i]&0x0F])
@@ -103,13 +114,19 @@ func (l *Label) SetFieldData(index int, data string) error {
 		}
 		escaped.WriteByte(data[i])
 	}
+	// An escape is the indicator and two hex digits. A ^CC can make one of
+	// them the caret, and the escape would then start a command.
+	if strings.IndexByte(escaped.String(), field.dataPrefixes.caret) >= 0 {
+		return fmt.Errorf("zpl: field %d cannot hold this data: a ^FH escape would hold the caret %c", index, field.dataPrefixes.caret)
+	}
 	l.spliceSource(field.dataStart, field.dataEnd, escaped.String())
 	return nil
 }
 
-// DeleteField removes the field's own commands from the label, from its first
-// field command through ^FS and the line break after it. A command inside the
-// field that sets printer state for later fields (^BY, ^CF, ^CI) stays.
+// DeleteField removes the field's own commands from the label: the span that
+// Field.ZPL holds, from the first field command through ^FS, the text after
+// it and the line break. A command inside the field that sets printer state
+// for later fields (^BY, ^CF, ^CI) stays.
 func (l *Label) DeleteField(index int) error {
 	if !l.writesSource() {
 		return errNotParsed
@@ -121,7 +138,8 @@ func (l *Label) DeleteField(index int) error {
 
 	text := l.parsed.text[field.start:field.end]
 	var kept strings.Builder
-	for _, cmd := range splitSourceCommands(text) {
+	commands, _ := splitSourceCommands(text, field.prefixes)
+	for _, cmd := range commands {
 		if !isFieldCommand(cmd.code) && cmd.code != "FS" {
 			kept.WriteString(text[cmd.start:cmd.end])
 		}
@@ -136,8 +154,10 @@ func (l *Label) DeleteField(index int) error {
 //
 // The commands must make exactly one field, such as NewFieldOrigin,
 // NewScalableFont and NewFieldData. When the last command does not write ^FS,
-// as the graphic commands do not, InsertField adds it. Each command is
-// written as its ZPL, as Add writes it: field data must hold no ^.
+// as the graphic commands do not, InsertField adds it. The commands cannot
+// hold ^CC or ^CT. Each command is written as its ZPL, as Add writes it, and
+// each ^ and ~ that starts a command becomes the caret or the tilde in force
+// where the field goes. Field data must hold no ^ and no caret in force.
 func (l *Label) InsertField(index int, commands ...Command) error {
 	if !l.writesSource() {
 		return errNotParsed
@@ -156,30 +176,59 @@ func (l *Label) InsertField(index int, commands ...Command) error {
 
 	var text strings.Builder
 	for i, cmd := range commands {
-		if cmd == nil {
+		// A nil pointer inside the interface is no command either.
+		if v := reflect.ValueOf(cmd); cmd == nil || v.Kind() == reflect.Pointer && v.IsNil() {
 			return fmt.Errorf("zpl: cannot insert nil command at index %d", i)
 		}
 		text.WriteString(cmd.ZPL())
 	}
-	written := splitSourceCommands(text.String())
+	written, _ := splitSourceCommands(text.String(), defaultPrefixes)
 	for _, cmd := range written {
-		if cmd.code == "XA" || cmd.code == "XZ" {
+		switch cmd.code {
+		case "XA", "XZ":
 			return errors.New("zpl: the commands of a field cannot hold ^XA or ^XZ")
+		case "CC", "~CC", "CT", "~CT":
+			return errors.New("zpl: the commands of a field cannot hold ^CC or ^CT")
 		}
 	}
 	made := sourceFields(written, text.Len())
 	if len(made) != 1 || made[0].start != 0 || made[0].end != text.Len() {
 		return errors.New("zpl: the commands must make exactly one field, with no command before or after it")
 	}
+	// The ^FS that InsertField adds is one of the commands the label must
+	// read. It is put on the list by hand: read back from the text, a graphic
+	// that counts more bytes than it holds would take it as data unseen.
 	if !made[0].closed {
+		written = append(written, sourceCommand{start: text.Len(), code: "FS"})
 		text.WriteString("^FS")
 	}
 
-	at := l.parsed.xzStart
+	at, prefixes := l.parsed.xzStart, l.parsed.xzPrefixes
 	if index < len(fields) {
-		at = fields[index].start
+		at, prefixes = fields[index].start, fields[index].prefixes
 	}
-	l.spliceSource(at, at, text.String())
+
+	// A command writes ^ or ~, and the label reads the new field with the
+	// prefixes in force where it goes.
+	field := []byte(text.String())
+	for _, cmd := range written {
+		field[cmd.start] = prefixes.caret
+		if strings.HasPrefix(cmd.code, "~") {
+			field[cmd.start] = prefixes.tilde
+		}
+	}
+
+	// The label must read the new field as the commands that were written, so
+	// they must be the last commands of the text up to the field's end. The
+	// field is read in its place, because a ^CC or ^CT before it can still
+	// wait for its character, and would take the field's first byte.
+	before := l.parsed.text[l.parsed.partStart:at]
+	reread, _ := splitSourceCommands(before+string(field), l.parsed.partPrefixes)
+	reread = reread[max(0, len(reread)-len(written)):]
+	if !slices.EqualFunc(reread, written, func(a, b sourceCommand) bool { return a.start == len(before)+b.start && a.code == b.code }) {
+		return fmt.Errorf("zpl: the label would not read the new field as the commands given: where the field goes, the caret is %c and the tilde is %c", prefixes.caret, prefixes.tilde)
+	}
+	l.spliceSource(at, at, string(field))
 	return nil
 }
 
@@ -189,7 +238,7 @@ func (l *Label) spliceSource(start, end int, insert string) {
 	source := l.parsed
 	text := source.text[source.partStart:start] + insert + source.text[end:source.partEnd]
 	// An edit is always after the block's ^XA, so the block is found where it was.
-	for _, format := range parseFormats(text) {
+	for _, format := range parseFormats(text, source.partPrefixes) {
 		if format.parsed.xaStart == source.xaStart-source.partStart {
 			format.dpi = l.dpi
 			*l = *format

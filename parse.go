@@ -14,6 +14,10 @@ import (
 // commands. For ZPL with several labels, use ParseAll: Parse keeps only the
 // first label's part of zpl, or all of zpl when no block prints.
 //
+// ^CC and ^CT change the characters a command starts with. Parse reads every
+// command after them with the new ones. Text generated from a label's
+// commands is always written with ^ and ~.
+//
 // A parsed label writes its source back: ZPL returns the text the label was
 // parsed from, and SetFieldData, DeleteField and InsertField change that
 // text. This holds for as long as the label's commands generate the text they
@@ -28,7 +32,7 @@ func Parse(zpl string) (*Label, error) {
 	if len(labels) > 0 {
 		return labels[0], nil
 	}
-	if formats := parseFormats(zpl); len(formats) > 0 {
+	if formats := parseFormats(zpl, defaultPrefixes); len(formats) > 0 {
 		return formats[0], nil
 	}
 
@@ -53,38 +57,59 @@ func Parse(zpl string) (*Label, error) {
 // ZPL of the returned labels, joined, equals zpl. A label's part ends with
 // its ^XZ and the text up to the next command. A skipped block stays with the
 // label that follows it, and what follows the last label stays with that one.
+//
+// A ^CC or ^CT stays in force in the labels after it. Each label keeps its
+// own bytes, so a label that relies on a prefix set before it reads
+// differently when it is parsed alone.
 func ParseAll(zpl string) ([]*Label, error) {
 	labels := make([]*Label, 0)
-	for _, format := range parseFormats(zpl) {
+	for _, format := range parseFormats(zpl, defaultPrefixes) {
 		if format.HasDrawableContent() {
 			labels = append(labels, format)
 		}
 	}
 
-	start := 0
+	start, prefixes := 0, defaultPrefixes
 	for i, label := range labels {
-		label.parsed.partStart = start
+		label.parsed.partStart, label.parsed.partPrefixes = start, prefixes
 		if i < len(labels)-1 {
 			label.parsed.partEnd = label.parsed.xzEnd
 		}
-		start = label.parsed.partEnd
+		start, prefixes = label.parsed.partEnd, label.parsed.xzPrefixes
 	}
 	return labels, nil
 }
 
+// commandPrefixes are the two characters a command starts with: the caret
+// starts a format command and the tilde a control command. ^CC and ^CT change
+// them for every command that follows, in this label and in the labels after
+// it.
+type commandPrefixes struct {
+	caret, tilde byte
+}
+
+var defaultPrefixes = commandPrefixes{caret: '^', tilde: '~'}
+
 // sourceCommand is one command as written in the source.
 type sourceCommand struct {
-	start int    // offset of the prefix character, ^ or ~
+	start int    // offset of the prefix character
 	end   int    // offset of the next command's prefix, or len(input)
-	code  string // the command in upper case without its caret: "FO", "A0"; a ~ command keeps its tilde: "~JA"
+	code  string // the command in upper case without its caret: "FO", "A0"; a control command starts with ~, whatever tilde is in force: "~JA"
 	text  string // what follows the code, up to end
+
+	prefixes     commandPrefixes // the prefixes the command was read with; a ^CC or ^CT changes them for the next command
+	hexIndicator byte            // the ^FH indicator a ^FD or ^FV is read with; 0 when it has none
 }
 
 // splitSourceCommands splits ZPL into its commands. Every byte from the first
-// prefix character on belongs to exactly one command.
-func splitSourceCommands(input string) []sourceCommand {
+// prefix character on belongs to exactly one command, and each command
+// records what it was read with: the prefixes, and for field data the ^FH
+// indicator. prefixes are the ones in force where input starts. The ones in
+// force where it ends are returned with the commands.
+func splitSourceCommands(input string, prefixes commandPrefixes) ([]sourceCommand, commandPrefixes) {
 	var commands []sourceCommand
-	for start := nextPrefix(input, 0, "^~"); start < len(input); {
+	var hexIndicator byte
+	for start := nextPrefix(input, 0, prefixes); start < len(input); {
 		// A code is up to two letters or digits.
 		textStart := start + 1
 		for textStart < start+3 && textStart < len(input) {
@@ -96,47 +121,81 @@ func splitSourceCommands(input string) []sourceCommand {
 			textStart++
 		}
 		code := strings.ToUpper(input[start+1 : textStart])
-		if input[start] == '~' {
+		if input[start] != prefixes.caret {
 			code = "~" + code
 		}
+		cmd := sourceCommand{start: start, code: code, prefixes: prefixes}
 
-		var end int
 		switch code {
-		case "FD", "FV", "FX":
-			// Field data and comments run to the next caret: a tilde in them is data.
-			end = nextPrefix(input, textStart, "^")
+		case "CC", "~CC", "CT", "~CT":
+			// The next byte after any line breaks is the new prefix.
+			at := textStart
+			for at < len(input) && (input[at] == '\r' || input[at] == '\n') {
+				at++
+			}
+			if at < len(input) {
+				if strings.HasSuffix(code, "CC") {
+					prefixes.caret = input[at]
+				} else {
+					prefixes.tilde = input[at]
+				}
+				at++
+			}
+			cmd.end = nextPrefix(input, at, prefixes)
+		case "FD", "FV":
+			// Field data runs to the next caret: a tilde in it is data.
+			cmd.end = len(input)
+			if i := strings.IndexByte(input[textStart:], prefixes.caret); i >= 0 {
+				cmd.end = textStart + i
+			}
 		case "BX":
 			// ^BX takes an escape character as its seventh parameter, and ~
-			// is the default one: a ~ after the sixth comma is that parameter.
-			end = nextPrefix(input, textStart, "^~")
-			if end < len(input) && input[end] == '~' && input[end-1] == ',' && strings.Count(input[textStart:end], ",") == 6 {
-				end = nextPrefix(input, end+1, "^~")
+			// is the default one. Written after the sixth comma, the tilde in
+			// force is that parameter and starts no command.
+			cmd.end = nextPrefix(input, textStart, prefixes)
+			if cmd.end < len(input) && input[cmd.end] != prefixes.caret && input[cmd.end-1] == ',' && strings.Count(input[textStart:cmd.end], ",") == 6 {
+				cmd.end = nextPrefix(input, cmd.end+1, prefixes)
 			}
 		case "GF":
-			// Binary data can contain ^ and ~, so it ends by its byte count.
+			// Binary data, compressed or not, can contain the prefixes, so it
+			// ends by its byte count.
 			dataEnd := textStart
-			if header, dataAt := readGraphicFieldHeader(input[textStart:]); header.format == GraphicFieldBinary && header.dataBytes > 0 {
+			if header, dataAt := readGraphicFieldHeader(input[textStart:], prefixes); (header.format == GraphicFieldBinary || header.format == GraphicFieldCompressed) && header.dataBytes > 0 {
 				dataEnd = len(input)
 				if dataStart := textStart + dataAt; header.dataBytes < len(input)-dataStart {
 					dataEnd = dataStart + header.dataBytes
 				}
 			}
-			end = nextPrefix(input, dataEnd, "^~")
+			cmd.end = nextPrefix(input, dataEnd, prefixes)
 		default:
-			end = nextPrefix(input, textStart, "^~")
+			cmd.end = nextPrefix(input, textStart, prefixes)
 		}
 
-		commands = append(commands, sourceCommand{start: start, end: end, code: code, text: input[textStart:end]})
-		start = end
+		cmd.text = input[textStart:cmd.end]
+
+		// A ^FH applies to the next ^FD or ^FV of its field.
+		switch code {
+		case "FH":
+			hexIndicator = fieldHexIndicator(cmd.text)
+		case "FD", "FV":
+			cmd.hexIndicator, hexIndicator = hexIndicator, 0
+		case "FS", "XA":
+			hexIndicator = 0
+		}
+
+		commands = append(commands, cmd)
+		start = cmd.end
 	}
-	return commands
+	return commands, prefixes
 }
 
-// nextPrefix returns the offset of the first of the prefix characters at or
-// after from, or len(input) when there is none.
-func nextPrefix(input string, from int, prefixes string) int {
-	if i := strings.IndexAny(input[from:], prefixes); i >= 0 {
-		return from + i
+// nextPrefix returns the offset of the first caret or tilde at or after from,
+// or len(input) when there is none.
+func nextPrefix(input string, from int, prefixes commandPrefixes) int {
+	for i := from; i < len(input); i++ {
+		if input[i] == prefixes.caret || input[i] == prefixes.tilde {
+			return i
+		}
 	}
 	return len(input)
 }
@@ -150,8 +209,9 @@ type graphicFieldHeader struct {
 }
 
 // readGraphicFieldHeader reads the header from text, what follows "^GF". It
-// also returns where the data starts in text.
-func readGraphicFieldHeader(text string) (header graphicFieldHeader, dataAt int) {
+// also returns where the data starts in text. prefixes are the ones the
+// command was read with.
+func readGraphicFieldHeader(text string, prefixes commandPrefixes) (header graphicFieldHeader, dataAt int) {
 	header.format = GraphicFieldASCII
 	i := 0
 	if i < len(text) && text[i] != ',' {
@@ -161,15 +221,15 @@ func readGraphicFieldHeader(text string) (header graphicFieldHeader, dataAt int)
 	if i < len(text) && text[i] == ',' {
 		i++
 	}
-	header.dataBytes, i = readGraphicFieldCount(text, i)
+	header.dataBytes, i = readGraphicFieldCount(text, i, prefixes)
 	if i < len(text) && text[i] == ',' {
 		i++
 	}
-	header.totalBytes, i = readGraphicFieldCount(text, i)
+	header.totalBytes, i = readGraphicFieldCount(text, i, prefixes)
 	if i < len(text) && text[i] == ',' {
 		i++
 	}
-	header.bytesPerRow, i = readGraphicFieldCount(text, i)
+	header.bytesPerRow, i = readGraphicFieldCount(text, i, prefixes)
 	if header.bytesPerRow == 0 {
 		header.bytesPerRow = 1
 	}
@@ -181,7 +241,7 @@ func readGraphicFieldHeader(text string) (header graphicFieldHeader, dataAt int)
 	// break is not data: counted, the data would end short of the next command.
 	// The count is compared with what is left so that a huge one cannot wrap.
 	if header.format == GraphicFieldBinary && header.dataBytes > 0 {
-		for header.dataBytes < len(text)-i && (text[i] == '\r' || text[i] == '\n') && text[i+header.dataBytes] != '^' {
+		for header.dataBytes < len(text)-i && (text[i] == '\r' || text[i] == '\n') && text[i+header.dataBytes] != prefixes.caret {
 			i++
 		}
 	}
@@ -191,11 +251,11 @@ func readGraphicFieldHeader(text string) (header graphicFieldHeader, dataAt int)
 // readGraphicFieldCount reads one number of a ^GF header, starting at i. The
 // number ends at a comma, a command prefix or a line break. It returns 0 when
 // the number is empty or invalid.
-func readGraphicFieldCount(text string, i int) (count, next int) {
+func readGraphicFieldCount(text string, i int, prefixes commandPrefixes) (count, next int) {
 	start := i
 	for i < len(text) {
 		ch := text[i]
-		if ch == ',' || ch == '^' || ch == '~' || ch == '\r' || ch == '\n' {
+		if ch == ',' || ch == prefixes.caret || ch == prefixes.tilde || ch == '\r' || ch == '\n' {
 			break
 		}
 		i++
@@ -216,13 +276,17 @@ func splitParams(text string) []string {
 }
 
 // sourceField is one field in a label's source: its first field command
-// through its ^FS and the line break after it.
+// through its ^FS, the text written after the ^FS, and the line break after
+// that.
 type sourceField struct {
 	start, end         int  // span in the source text
 	dataStart, dataEnd int  // the ^FD or ^FV data inside the span; set only when hasData
 	hasData            bool // the field has a ^FD or ^FV command
 	closed             bool // the field ends with ^FS
 	hexIndicator       byte // the ^FH indicator the data is read with; 0 when it has none
+
+	prefixes     commandPrefixes // the prefixes in force at start
+	dataPrefixes commandPrefixes // the prefixes the ^FD or ^FV was read with; set only when hasData
 }
 
 // sourceFields returns the fields of one ^XA...^XZ block. commands are the
@@ -236,8 +300,6 @@ func sourceFields(commands []sourceCommand, blockEnd int) []sourceField {
 	var fields []sourceField
 	var field sourceField
 	open := false
-	// As in the parser, ^FH sets the indicator and the next ^FD or ^FV uses it up.
-	var hexIndicator byte
 
 	for _, cmd := range commands {
 		if !open {
@@ -245,28 +307,31 @@ func sourceFields(commands []sourceCommand, blockEnd int) []sourceField {
 				continue
 			}
 			open = true
-			field = sourceField{start: cmd.start}
+			field = sourceField{start: cmd.start, prefixes: cmd.prefixes}
 		}
 
 		textStart := cmd.end - len(cmd.text)
 		switch cmd.code {
-		case "FH":
-			hexIndicator = fieldHexIndicator(cmd.text)
 		case "FD", "FV":
 			field.hasData = true
 			field.dataStart = textStart
 			field.dataEnd = cmd.end
-			field.hexIndicator = hexIndicator
-			hexIndicator = 0
+			field.hexIndicator = cmd.hexIndicator
+			field.dataPrefixes = cmd.prefixes
 		case "FS":
-			// The field takes the line break after its ^FS. A blank line or
-			// an indent after that belongs to no field.
-			field.end = textStart
-			switch {
-			case strings.HasPrefix(cmd.text, "\r\n"):
-				field.end += 2
-			case strings.HasPrefix(cmd.text, "\r"), strings.HasPrefix(cmd.text, "\n"):
-				field.end++
+			// Text after ^FS was read as part of it, so the field takes it up
+			// to its last byte that is not white space: left behind, the
+			// command before the field would read it. When a line break
+			// follows, the field also takes the white space up to it and the
+			// line break itself. A blank line or an indent after the line
+			// break belongs to no field.
+			rest := cmd.text[len(strings.TrimRight(cmd.text, " \t\r\n")):]
+			field.end = cmd.end - len(rest)
+			if i := strings.IndexAny(rest, "\r\n"); i >= 0 {
+				field.end += i + 1
+				if strings.HasPrefix(rest[i:], "\r\n") {
+					field.end++
+				}
 			}
 			field.closed = true
 			fields = append(fields, field)
@@ -299,6 +364,7 @@ func isFieldCommand(code string) bool {
 // parser builds labels from source commands.
 type parser struct {
 	input    string
+	prefixes commandPrefixes // the prefixes in force where input starts
 	commands []sourceCommand
 	next     int    // index of the next command to build
 	label    *Label // the open ^XA block, nil outside one
@@ -306,14 +372,14 @@ type parser struct {
 	// fieldStart is where the open field's commands start in label.commands.
 	fieldStart int
 	formats    []*Label // every block read so far, drawable or not
-
-	fieldHexIndicator byte // ^FH indicator for next ^FD/^FV
 }
 
 // parseFormats reads every ^XA block of input, drawable or not. Each label's
-// part of the source is the whole input.
-func parseFormats(input string) []*Label {
-	p := &parser{input: input, commands: splitSourceCommands(input)}
+// part of the source is the whole input. prefixes are the ones in force where
+// input starts.
+func parseFormats(input string, prefixes commandPrefixes) []*Label {
+	commands, endPrefixes := splitSourceCommands(input, prefixes)
+	p := &parser{input: input, prefixes: prefixes, commands: commands}
 	for p.next < len(p.commands) {
 		cmd := p.commands[p.next]
 		p.next++
@@ -322,7 +388,7 @@ func parseFormats(input string) []*Label {
 
 	// A final block missing its ^XZ ends where the input ends.
 	if p.label != nil {
-		p.closeFormat(p.commands[p.xaIndex+1:], len(input), len(input))
+		p.closeFormat(p.commands[p.xaIndex+1:], len(input), len(input), endPrefixes)
 	}
 	return p.formats
 }
@@ -332,13 +398,12 @@ func (p *parser) parseCommand(cmd sourceCommand) {
 	case "XA":
 		// A block still open here never saw its ^XZ, and is dropped.
 		p.label = NewLabel()
-		p.fieldHexIndicator = 0
 		p.fieldStart = 0
 		p.xaIndex = p.next - 1
 		return
 	case "XZ":
 		if p.label != nil {
-			p.closeFormat(p.commands[p.xaIndex+1:p.next-1], cmd.start, cmd.end)
+			p.closeFormat(p.commands[p.xaIndex+1:p.next-1], cmd.start, cmd.end, cmd.prefixes)
 		}
 		return
 	}
@@ -366,8 +431,6 @@ func (p *parser) parseCommand(cmd sourceCommand) {
 		p.label.Add(NewFieldReverse())
 	case "FW":
 		p.parseFieldDirection(cmd)
-	case "FH":
-		p.fieldHexIndicator = fieldHexIndicator(cmd.text)
 	case "A0", "A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9",
 		"AA", "AB", "AC", "AD", "AE", "AF", "AG", "AH", "AI", "AJ",
 		"AK", "AL", "AM", "AN", "AO", "AP", "AQ", "AR", "AS", "AT",
@@ -441,8 +504,9 @@ func (p *parser) fieldDrawsNothing() bool {
 }
 
 // closeFormat ends the open block and keeps its label. inner are the block's
-// commands between ^XA and ^XZ.
-func (p *parser) closeFormat(inner []sourceCommand, xzStart, xzEnd int) {
+// commands between ^XA and ^XZ, and xzPrefixes the prefixes in force at
+// xzStart.
+func (p *parser) closeFormat(inner []sourceCommand, xzStart, xzEnd int, xzPrefixes commandPrefixes) {
 	p.label.parsed = &parsedSource{
 		text:      p.input,
 		partEnd:   len(p.input),
@@ -451,6 +515,9 @@ func (p *parser) closeFormat(inner []sourceCommand, xzStart, xzEnd int) {
 		xaStart:   p.commands[p.xaIndex].start,
 		xzStart:   xzStart,
 		xzEnd:     xzEnd,
+
+		partPrefixes: p.prefixes,
+		xzPrefixes:   xzPrefixes,
 	}
 	p.formats = append(p.formats, p.label)
 	p.label = nil
@@ -526,19 +593,16 @@ func fieldHexIndicator(text string) byte {
 func (p *parser) parseFieldData(cmd sourceCommand) {
 	// An empty ^FD is still a field: it uses up the ^FB, ^FR or barcode
 	// command before it, which must not reach the next field.
-	p.label.Add(NewFieldData(p.fieldData(cmd)))
+	p.label.Add(NewFieldData(fieldData(cmd)))
 }
 
 // fieldData returns the data of a ^FD or ^FV command, with the hex escapes
 // decoded when a ^FH came before it.
-func (p *parser) fieldData(cmd sourceCommand) string {
-	data := cmd.text
-	if p.fieldHexIndicator != 0 {
-		data = decodeHexEscapes(data, p.fieldHexIndicator)
+func fieldData(cmd sourceCommand) string {
+	if cmd.hexIndicator != 0 {
+		return decodeHexEscapes(cmd.text, cmd.hexIndicator)
 	}
-	// ^FH applies to the current field only; reset after ^FD/^FV
-	p.fieldHexIndicator = 0
-	return data
+	return cmd.text
 }
 
 func (p *parser) parsePrintQuantity(cmd sourceCommand) {
@@ -657,24 +721,25 @@ func (p *parser) parseBarcodeDefault(cmd sourceCommand) {
 	p.label.Add(NewBarcodeDefault(moduleWidth, ratio, height))
 }
 
-// readBarcodeFieldData consumes an optional ^FH and a ^FD/^FV following a barcode
-// command, returning the (hex-decoded) data.
+// readBarcodeFieldData takes the data of the barcode command just read: the
+// next ^FD or ^FV of its field, hex-decoded when a ^FH comes before it. It
+// also returns that ^FH's indicator. A command on the way that is no part of
+// the field, such as ^BY or a comment, takes effect before the barcode.
+// Another field command but ^FH, or the end of the field, ends the search,
+// and is left for the main loop.
 func (p *parser) readBarcodeFieldData() (data string, hexIndicator byte, ok bool) {
 	for p.next < len(p.commands) {
 		cmd := p.commands[p.next]
 
-		switch cmd.code {
-		case "FH":
-			p.fieldHexIndicator = fieldHexIndicator(cmd.text)
+		switch {
+		case cmd.code == "FD", cmd.code == "FV":
 			p.next++
-		case "FD", "FV":
-			hexIndicator = p.fieldHexIndicator
-			p.next++
-			return p.fieldData(cmd), hexIndicator, true
-		default:
-			// Not ^FH or field data: leave it for the main loop
+			return fieldData(cmd), cmd.hexIndicator, true
+		case cmd.code != "FH" && isFieldCommand(cmd.code), cmd.code == "FS", cmd.code == "XA", cmd.code == "XZ":
 			return "", 0, false
 		}
+		p.next++
+		p.parseCommand(cmd)
 	}
 	return "", 0, false
 }
@@ -694,8 +759,9 @@ func (p *parser) parseBarcodeCode128(cmd sourceCommand) {
 		mode = Code128Mode(getParam(params, 5)[0])
 	}
 
-	// The data comes from the next ^FH? ^FD/^FV. With none there, the
-	// renderer gives the barcode the field data that comes later in its field.
+	// The data is the next ^FD or ^FV of the field. When another field
+	// command comes first, the barcode has no data here, and the renderer
+	// gives it the field's data.
 	data, _, _ := p.readBarcodeFieldData()
 
 	bc := NewBarcodeCode128(data, height).
@@ -970,9 +1036,9 @@ func (p *parser) parseGraphicEllipse(cmd sourceCommand) {
 
 func (p *parser) parseGraphicField(cmd sourceCommand) {
 	// The header reads the same from the command's own text as it did from
-	// the rest of the input when the command was split off: the command ends
-	// where its data ends.
-	header, dataAt := readGraphicFieldHeader(cmd.text)
+	// the rest of the input when the command was split off: the text holds
+	// all of the command's data.
+	header, dataAt := readGraphicFieldHeader(cmd.text, cmd.prefixes)
 	data := cmd.text[dataAt:]
 
 	switch header.format {

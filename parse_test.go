@@ -138,25 +138,86 @@ func TestParseWithoutPrintableBlock(t *testing.T) {
 	}
 }
 
+// A ^FH stays in force past a command that is no part of the field, until the
+// field's data.
 func TestFieldHexStaysInForce(t *testing.T) {
 	label := mustParse(t, "^XA^BC^FH_^BY2^FD_41^FS^XZ")
-	var field, barcode string
-	var sawField, sawBarcode bool
-	for _, cmd := range label.Commands() {
-		switch v := cmd.(type) {
-		case *FieldData:
-			sawField = true
-			field = v.Data
-		case *BarcodeCode128:
-			sawBarcode = true
-			barcode = v.Data
-		}
+	want := []string{"BarcodeDefault", "BarcodeCode128:A"}
+	if got := commandKinds(label); !slices.Equal(got, want) {
+		t.Errorf("commands %q, want %q", got, want)
 	}
-	if !sawField || field != "A" {
-		t.Fatalf("field data %q, saw %v", field, sawField)
+}
+
+// A barcode takes the next ^FD of its field. A command on the way that is no
+// part of the field takes effect before the barcode, as it does in the twin.
+func TestBarcodeFieldDataAfterOtherCommands(t *testing.T) {
+	tests := []struct {
+		name string
+		src  string
+		twin string
+	}{
+		{
+			name: "QR code",
+			src:  "^XA^FO0,0^BQN,2,4^BY2^FDMA,PARCEL^FS^XZ",
+			twin: "^XA^FO0,0^BY2^BQN,2,4^FDMA,PARCEL^FS^XZ",
+		},
+		{
+			name: "DataMatrix",
+			src:  "^XA^FO0,0^BXN,4,200^BY2^FDPARCEL^FS^XZ",
+			twin: "^XA^FO0,0^BY2^BXN,4,200^FDPARCEL^FS^XZ",
+		},
+		{
+			name: "Aztec",
+			src:  "^XA^FO0,0^BON,4^BY2^FDPARCEL^FS^XZ",
+			twin: "^XA^FO0,0^BY2^BON,4^FDPARCEL^FS^XZ",
+		},
+		{
+			name: "MaxiCode",
+			src:  "^XA^FO0,0^BD4^BY2^FDPARCEL^FS^XZ",
+			twin: "^XA^FO0,0^BY2^BD4^FDPARCEL^FS^XZ",
+		},
+		{
+			name: "PDF417",
+			src:  "^XA^FO0,0^B7N,5,2^BY2^FDPARCEL^FS^XZ",
+			twin: "^XA^FO0,0^BY2^B7N,5,2^FDPARCEL^FS^XZ",
+		},
+		{
+			name: "a comment and a control command on the way",
+			src:  "^XA^FO0,0^BQN,2,4^FX note~HI^FDMA,PARCEL^FS^XZ",
+			twin: "^XA^FO0,0^FX note^BQN,2,4^FDMA,PARCEL^FS^XZ",
+		},
+		{
+			name: "a prefix change on the way",
+			src:  "^XA^FO0,0^BQN,2,4^CC!!FDMA,PAR^CEL!FS!XZ",
+			twin: "^XA^FO0,0^BQN,2,4^FH^FDMA,PAR_5ECEL^FS^XZ",
+		},
 	}
-	if !sawBarcode || barcode != "" {
-		t.Fatalf("barcode data %q, saw %v", barcode, sawBarcode)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got, want := mustParse(t, tt.src).generatedZPL(), mustParse(t, tt.twin).generatedZPL(); got != want {
+				t.Errorf("generated\n got %q\nwant %q", got, want)
+			}
+		})
+	}
+
+	// Another field command ends the search, and the barcode has no data of
+	// its own: the renderer gives it the field's data.
+	label := mustParse(t, "^XA^FO0,0^BCN,50^FR^FD123^FS^XZ")
+	want := []string{"FieldOrigin", "BarcodeCode128:", "FieldReverse", "FieldData:123"}
+	if got := commandKinds(label); !slices.Equal(got, want) {
+		t.Errorf("commands %q, want %q", got, want)
+	}
+}
+
+// A ^FH whose field has no data ends with that field.
+func TestFieldHexEndsWithItsField(t *testing.T) {
+	label := mustParse(t, "^XA^FO0,0^FH^FS^FO0,20^FD_41^FS^XZ")
+	want := []string{"FieldOrigin", "FieldOrigin", "FieldData:_41"}
+	if got := commandKinds(label); !slices.Equal(got, want) {
+		t.Errorf("commands %q, want %q", got, want)
+	}
+	if got := label.Fields()[1].Data; got != "_41" {
+		t.Errorf("second field data %q, want it as written", got)
 	}
 }
 
@@ -342,6 +403,250 @@ func TestGraphicFieldDataIsBounded(t *testing.T) {
 	}
 }
 
+func TestSplitSourceCommands(t *testing.T) {
+	bang := commandPrefixes{caret: '!', tilde: '~'}
+	tests := []struct {
+		name     string
+		prefixes commandPrefixes // in force where src starts; the default ones when not set
+		src      string
+		want     []string // each command, then the prefixes in force where src ends
+	}{
+		{
+			name: "binary graphic data ends by its count",
+			src:  "^FO0,0^GFB,4,4,1,A^~B^FS",
+			want: []string{`^~ FO "0,0"`, `^~ GF "B,4,4,1,A^~B"`, `^~ FS ""`, `^~`},
+		},
+		{
+			name: "compressed binary graphic data ends by its count",
+			src:  "^FO0,0^GFC,4,8,1,A^~B^FS",
+			want: []string{`^~ FO "0,0"`, `^~ GF "C,4,8,1,A^~B"`, `^~ FS ""`, `^~`},
+		},
+		{
+			name: "a tilde in field data is data",
+			src:  "^FD~10^FS^FVa~b^FS",
+			want: []string{`^~ FD "~10"`, `^~ FS ""`, `^~ FV "a~b"`, `^~ FS ""`, `^~`},
+		},
+		{
+			name: "a tilde ends a comment",
+			src:  "junk^FX 50~60 lb^FO0,0",
+			want: []string{`^~ FX " 50"`, `^~ ~60 " lb"`, `^~ FO "0,0"`, `^~`},
+		},
+		{
+			name: "a ^FH applies to the next data command of its field",
+			src:  "^FH^BY2^FD_41^FD_42^FS^FH#^FS^FD#41^FS",
+			want: []string{`^~ FH ""`, `^~ BY "2"`, `^~ FD "_41" hex _`, `^~ FD "_42"`, `^~ FS ""`, `^~ FH "#"`, `^~ FS ""`, `^~ FD "#41"`, `^~ FS ""`, `^~`},
+		},
+		{
+			name: "DataMatrix escape parameter",
+			src:  "^BXN,3,200,,,,~^FD1^FS",
+			want: []string{`^~ BX "N,3,200,,,,~"`, `^~ FD "1"`, `^~ FS ""`, `^~`},
+		},
+		{
+			name: "^CC changes the caret",
+			src:  "^CC!!FO1,2!FDa^b!FS",
+			want: []string{`^~ CC "!"`, `!~ FO "1,2"`, `!~ FD "a^b"`, `!~ FS ""`, `!~`},
+		},
+		{
+			name: "~CC changes the caret",
+			src:  "~CC!!XZ",
+			want: []string{`^~ ~CC "!"`, `!~ XZ ""`, `!~`},
+		},
+		{
+			name: "^CT changes the tilde",
+			src:  "^CT+^FDa~b^FS+HI~HS^XZ",
+			want: []string{`^~ CT "+"`, `^+ FD "a~b"`, `^+ FS ""`, `^+ ~HI "~HS"`, `^+ XZ ""`, `^+`},
+		},
+		{
+			name: "~CT changes the tilde",
+			src:  "~CT++HI",
+			want: []string{`^~ ~CT "+"`, `^+ ~HI ""`, `^+`},
+		},
+		{
+			name: "lower case",
+			src:  "^cc!!xz",
+			want: []string{`^~ CC "!"`, `!~ XZ ""`, `!~`},
+		},
+		{
+			name: "a line break is not the new prefix",
+			src:  "^CC\r\n!!XZ",
+			want: []string{`^~ CC "\r\n!"`, `!~ XZ ""`, `!~`},
+		},
+		{
+			name: "no character to take",
+			src:  "^XA^CC",
+			want: []string{`^~ XA ""`, `^~ CC ""`, `^~`},
+		},
+		{
+			name: "only a line break to take",
+			src:  "^CT\n",
+			want: []string{`^~ CT "\n"`, `^~`},
+		},
+		{
+			name: "prefixes set to what they are",
+			src:  "~CT~~CD,~CC^~CT~^XA",
+			want: []string{`^~ ~CT "~"`, `^~ ~CD ","`, `^~ ~CC "^"`, `^~ ~CT "~"`, `^~ XA ""`, `^~`},
+		},
+		{
+			name: "the caret wins when one character is both",
+			src:  "^CT^^XA^FDa^FS",
+			want: []string{`^~ CT "^"`, `^^ XA ""`, `^^ FD "a"`, `^^ FS ""`, `^^`},
+		},
+		{
+			name:     "binary graphic data under a new caret",
+			prefixes: bang,
+			src:      "!GFB,2,2,1,!^!FS",
+			want:     []string{`!~ GF "B,2,2,1,!^"`, `!~ FS ""`, `!~`},
+		},
+		{
+			name:     "a graphic count ends at the caret in force",
+			prefixes: bang,
+			src:      "!GFB,2!FS",
+			want:     []string{`!~ GF "B,2!FS"`, `!~`},
+		},
+		{
+			name:     "a line break that is binary data, under a new caret",
+			prefixes: bang,
+			src:      "!GFB,2,2,1,\nA!FS",
+			want:     []string{`!~ GF "B,2,2,1,\nA"`, `!~ FS ""`, `!~`},
+		},
+		{
+			name:     "DataMatrix escape parameter under a new tilde",
+			prefixes: commandPrefixes{caret: '^', tilde: '+'},
+			src:      "^BXN,3,200,,,,+^FD1^FS+HI",
+			want:     []string{`^+ BX "N,3,200,,,,+"`, `^+ FD "1"`, `^+ FS ""`, `^+ ~HI ""`, `^+`},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.prefixes == (commandPrefixes{}) {
+				tt.prefixes = defaultPrefixes
+			}
+			commands, prefixes := splitSourceCommands(tt.src, tt.prefixes)
+			got := make([]string, 0, len(commands)+1)
+			// Each command starts where the one before it ends, and the last
+			// one ends with the input.
+			end := len(tt.src)
+			if len(commands) > 0 {
+				end = commands[0].start
+			}
+			for _, cmd := range commands {
+				read := fmt.Sprintf("%c%c %s %q", cmd.prefixes.caret, cmd.prefixes.tilde, cmd.code, cmd.text)
+				if cmd.hexIndicator != 0 {
+					read += fmt.Sprintf(" hex %c", cmd.hexIndicator)
+				}
+				got = append(got, read)
+				if cmd.start != end || !strings.EqualFold(tt.src[cmd.start+1:cmd.end], strings.TrimPrefix(cmd.code, "~")+cmd.text) {
+					t.Errorf("command %s spans %d to %d, %q, after a command that ends at %d", cmd.code, cmd.start, cmd.end, tt.src[cmd.start:cmd.end], end)
+				}
+				end = cmd.end
+			}
+			got = append(got, fmt.Sprintf("%c%c", prefixes.caret, prefixes.tilde))
+			if !slices.Equal(got, tt.want) || end != len(tt.src) {
+				t.Errorf("commands end at %d of %d\n got %q\nwant %q", end, len(tt.src), got, tt.want)
+			}
+		})
+	}
+}
+
+// A label that changes its prefixes builds the commands its twin builds with
+// ^ and ~.
+func TestParsePrefixChange(t *testing.T) {
+	tests := []struct {
+		name string
+		src  string
+		twin string
+	}{
+		{
+			name: "caret",
+			src:  "^XA^CC!!FO10,20!A0N,30,30!FDHello!FS!XZ",
+			twin: "^XA^FO10,20^A0N,30,30^FDHello^FS^XZ",
+		},
+		{
+			name: "caret by the control form",
+			src:  "^XA~CC!!FO10,20!FDHello!FS!XZ",
+			twin: "^XA^FO10,20^FDHello^FS^XZ",
+		},
+		{
+			name: "tilde",
+			src:  "^XA^CT+^FO10,20^FDa~b^FS+HI^XZ",
+			twin: "^XA^FO10,20^FDa~b^FS^XZ",
+		},
+		{
+			name: "caret set back",
+			src:  "^XA^CC!!FO1,1!FDa!FS!CC^^FO2,2^FDb^FS^XZ",
+			twin: "^XA^FO1,1^FDa^FS^FO2,2^FDb^FS^XZ",
+		},
+		{
+			name: "before the label",
+			src:  "^CC!!XA!FO1,1!FDa!FS!XZ",
+			twin: "^XA^FO1,1^FDa^FS^XZ",
+		},
+		{
+			name: "binary graphic",
+			src:  "^XA^CC!!FO0,0!GFB,2,2,1,!^!FS!XZ",
+			twin: "^XA^FO0,0^GFB,2,2,1,!^^FS^XZ",
+		},
+		{
+			name: "DataMatrix escape parameter",
+			src:  "^XA^CT+^FO0,0^BXN,3,200,,,,+^FD123^FS^XZ",
+			twin: "^XA^FO0,0^BXN,3,200,,,,+^FD123^FS^XZ",
+		},
+		{
+			name: "prefixes set to what they are first",
+			src:  "~CT~~CD,~CC^~CT~\r\n^XA^FO1,1^FDa^FS^XZ",
+			twin: "^XA^FO1,1^FDa^FS^XZ",
+		},
+		{
+			name: "the same prologue with no prefix on its first command",
+			src:  "CT~~CD,~CC^~CT~\r\n^XA^FO1,1^FDa^FS^XZ",
+			twin: "^XA^FO1,1^FDa^FS^XZ",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got, want := mustParse(t, tt.src).generatedZPL(), mustParse(t, tt.twin).generatedZPL(); got != want {
+				t.Errorf("generated\n got %q\nwant %q", got, want)
+			}
+		})
+	}
+}
+
+func TestParseAllPrefixChangeLasts(t *testing.T) {
+	src := "^XA^CC!!FO0,0!FDA!FS!XZ\n!XA!FO0,0!FDB!FS!XZ"
+	labels := mustParseAll(t, src)
+	if len(labels) != 2 {
+		t.Fatalf("labels: %d", len(labels))
+	}
+	if got := labels[0].ZPL() + labels[1].ZPL(); got != src {
+		t.Fatalf("joined %q", got)
+	}
+	second := labels[1]
+	if second.ZPL() != "!XA!FO0,0!FDB!FS!XZ" || second.Fields()[0].Data != "B" {
+		t.Fatalf("second label %q, fields %#v", second.ZPL(), second.Fields())
+	}
+
+	// Each edit reads the second label's part with the caret the first one set.
+	if err := second.SetFieldData(0, "C"); err != nil {
+		t.Fatal(err)
+	}
+	if second.ZPL() != "!XA!FO0,0!FDC!FS!XZ" || second.Fields()[0].Data != "C" {
+		t.Fatalf("after SetFieldData %q, fields %#v", second.ZPL(), second.Fields())
+	}
+	if err := second.InsertField(1, NewFieldOrigin(5, 5), NewFieldData("N")); err != nil {
+		t.Fatal(err)
+	}
+	if got := second.ZPL(); got != "!XA!FO0,0!FDC!FS!FO5,5!FDN!FS!XZ" {
+		t.Fatalf("after InsertField %q", got)
+	}
+	if err := second.DeleteField(0); err != nil {
+		t.Fatal(err)
+	}
+	fields := second.Fields()
+	if second.ZPL() != "!XA!FO5,5!FDN!FS!XZ" || len(fields) != 1 || fields[0].Data != "N" {
+		t.Fatalf("after DeleteField %q, fields %#v", second.ZPL(), fields)
+	}
+}
+
 func FuzzParseRoundTrip(f *testing.F) {
 	for _, src := range roundTripInputs() {
 		f.Add(src)
@@ -373,6 +678,12 @@ func roundTripInputs() []string {
 		"",
 		"hello^XA^FO0,0^FDX^FS^XZ",
 		"AA^XA^FO0,0^FDA^FS^XZ\n^XA^FO0,0^FDB^FS^XZBB",
+		"^XA^CC!!FO0,0!FDa^b!FS!XZ",
+		"^XA^CT+^FO0,0^FDX^FS+HI^XZ",
+		"^XA^CC!!FO0,0!FDA!FS!XZ\n!XA!FO0,0!FDB!FS!XZ",
+		"~CT~~CD,~CC^~CT~\r\n^XA^FO0,0^FDX^FS^XZ",
+		"^XA^CC",
+		"^XA^FO0,0^GFC,4,8,1,^XZ~^FS^FO0,20^FDX^FS^XZ",
 	}
 }
 

@@ -98,6 +98,74 @@ func TestFields(t *testing.T) {
 				{ZPL: "^FO0,20^FDB^FS\n", Data: "B", HasData: true},
 			},
 		},
+		{
+			name: "spaces before the line break belong to the field",
+			src:  "^XA^FO0,0^FDA^FS  \r\n  ^FO0,10^FDB^FS ^XZ",
+			want: []Field{
+				{ZPL: "^FO0,0^FDA^FS  \r\n", Data: "A", HasData: true},
+				{ZPL: "^FO0,10^FDB^FS", Data: "B", HasData: true},
+			},
+		},
+		{
+			name: "text after ^FS belongs to the field",
+			src:  "^XA^FO0,0^FDA^FS // name\n  ^FO0,10^FDB^FS^XZ",
+			want: []Field{
+				{ZPL: "^FO0,0^FDA^FS // name\n", Data: "A", HasData: true},
+				{ZPL: "^FO0,10^FDB^FS", Data: "B", HasData: true},
+			},
+		},
+		{
+			name: "binary graphic that holds ^XZ and ~",
+			src:  "^XA^FO0,0^GFB,4,4,1,^XZ~^FS^FO0,20^FDName^FS^XZ",
+			want: []Field{
+				{ZPL: "^FO0,0^GFB,4,4,1,^XZ~^FS"},
+				{ZPL: "^FO0,20^FDName^FS", Data: "Name", HasData: true},
+			},
+		},
+		{
+			name: "compressed binary graphic that holds ^XZ and ~",
+			src:  "^XA^FO0,0^GFC,4,8,1,^XZ~^FS^FO0,20^FDName^FS^XZ",
+			want: []Field{
+				{ZPL: "^FO0,0^GFC,4,8,1,^XZ~^FS"},
+				{ZPL: "^FO0,20^FDName^FS", Data: "Name", HasData: true},
+			},
+		},
+		{
+			name: "several origins",
+			src:  "^XA^FM10,10,10,200^B7N,5^FDABC^FS^XZ",
+			want: []Field{{ZPL: "^FM10,10,10,200^B7N,5^FDABC^FS", Data: "ABC", HasData: true}},
+		},
+		{
+			name: "no origin of its own",
+			src:  "^XA^FO10,10^FDA^FS^FDB^FS^XZ",
+			want: []Field{
+				{ZPL: "^FO10,10^FDA^FS", Data: "A", HasData: true},
+				{ZPL: "^FDB^FS", Data: "B", HasData: true},
+			},
+		},
+		{
+			name: "caret changed",
+			src:  "^XA^CC!!FO10,20!FDa^b!FS!XZ",
+			want: []Field{{ZPL: "!FO10,20!FDa^b!FS", Data: "a^b", HasData: true}},
+		},
+		{
+			name: "tilde changed",
+			src:  "^XA^CT+^FO0,0^FDa~b^FS+HI^FO0,20^FDc^FS^XZ",
+			want: []Field{
+				{ZPL: "^FO0,0^FDa~b^FS", Data: "a~b", HasData: true},
+				{ZPL: "^FO0,20^FDc^FS", Data: "c", HasData: true},
+			},
+		},
+		{
+			name: "caret changed inside a field",
+			src:  "^XA^FO0,0^CC!!FDA!FS!XZ",
+			want: []Field{{ZPL: "^FO0,0^CC!!FDA!FS", Data: "A", HasData: true}},
+		},
+		{
+			name: "hex under a changed caret",
+			src:  "^XA^CC!!FO0,0!FH!FD_21!FS!XZ",
+			want: []Field{{ZPL: "!FO0,0!FH!FD_21!FS", Data: "!", HasData: true}},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -206,6 +274,55 @@ func TestSetFieldData(t *testing.T) {
 			index:   5,
 			data:    "X",
 			wantErr: "out of range",
+		},
+		{
+			name:  "binary graphic before it stays as it is",
+			src:   "^XA^FO0,0^GFB,4,4,1,A^~B^FS^FO0,20^FDName^FS^XZ",
+			index: 1,
+			data:  "X",
+			want:  "^XA^FO0,0^GFB,4,4,1,A^~B^FS^FO0,20^FDX^FS^XZ",
+		},
+		{
+			name:    "caret in force without ^FH",
+			src:     "^XA^CC!!FO0,0!FDHi!FS!XZ",
+			data:    "A!B",
+			wantErr: "cannot hold !",
+		},
+		{
+			name: "^ is data after ^CC",
+			src:  "^XA^CC!!FO0,0!FDHi!FS!XZ",
+			data: "A^B",
+			want: "^XA^CC!!FO0,0!FDA^B!FS!XZ",
+		},
+		{
+			name:    "caret changed inside the field",
+			src:     "^XA^FO0,0^CC!!FDHi!FS!XZ",
+			data:    "A!B",
+			wantErr: "cannot hold !",
+		},
+		{
+			name: "prefixes in force are escaped with ^FH",
+			src:  "^XA^CC!!CT+!FO0,0!FH!FDx!FS!XZ",
+			data: "a!b+c^d~e",
+			want: "^XA^CC!!CT+!FO0,0!FH!FDa_21b_2Bc^d~e!FS!XZ",
+		},
+		{
+			name:    "escape would hold a caret that is the ^FH indicator",
+			src:     "^XA^CC__FO0,0_FH_FDold_FS_XZ",
+			data:    "a\nb",
+			wantErr: "would hold the caret _",
+		},
+		{
+			name:    "escape would hold a caret that is a hex digit",
+			src:     "^XA^CCAAFO0,0AFHAFDoldAFSAXZ",
+			data:    "a\nb",
+			wantErr: "would hold the caret A",
+		},
+		{
+			name: "no escape to write after ^CC made the caret the ^FH indicator",
+			src:  "^XA^CC__FO0,0_FH_FDold_FS_XZ",
+			data: "new",
+			want: "^XA^CC__FO0,0_FH_FDnew_FS_XZ",
 		},
 	}
 	for _, tt := range tests {
@@ -345,6 +462,11 @@ func TestDeleteField(t *testing.T) {
 		{name: "field with no ^FS", src: "^XA^FO0,0^FDA^FS^FO0,10^FDopen^XZ", index: 1, want: "^XA^FO0,0^FDA^FS^XZ"},
 		{name: "RFID write goes with its data", src: "^XA^RFW,H^FD1234^FS^FO20,20^FD5678^FS^XZ", index: 0, want: "^XA^FO20,20^FD5678^FS^XZ"},
 		{name: "printer command after graphic data stays", src: "^XA^FO0,0^GFA,1,1,1,FF~HI^FS^XZ", index: 0, want: "^XA~HI^XZ"},
+		{name: "text after its ^FS goes with it", src: "^XA^CF0,30\n^FO0,0^FDA^FS // name\n  ^FO0,10^FDB^FS^XZ", index: 0, want: "^XA^CF0,30\n  ^FO0,10^FDB^FS^XZ"},
+		{name: "its line goes with the spaces that end it", src: "^XA\n^FO0,0^FDA^FS  \n^FO0,10^FDB^FS\n^XZ", index: 0, want: "^XA\n^FO0,10^FDB^FS\n^XZ"},
+		{name: "caret changed", src: "^XA^CC!!FO0,0!FDA!FS!FO0,10!FDB!FS!XZ", index: 1, want: "^XA^CC!!FO0,0!FDA!FS!XZ"},
+		{name: "prefix change inside it stays", src: "^XA^FO0,0^CC!!FDA!FS!FO0,10!FDB!FS!XZ", index: 0, want: "^XA^CC!!FO0,10!FDB!FS!XZ"},
+		{name: "binary graphic that holds ^ and ~", src: "^XA^FO0,0^GFB,4,4,1,A^~B^FS^FO0,20^FDName^FS^XZ", index: 0, want: "^XA^FO0,20^FDName^FS^XZ"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -359,44 +481,101 @@ func TestDeleteField(t *testing.T) {
 	}
 }
 
+// A control command after the deleted field still starts a command when a
+// comment comes before the field: the comment ends at the tilde.
+func TestDeleteFieldBetweenCommentAndControlCommand(t *testing.T) {
+	label := mustParse(t, "^XA^FX heading^FO0,0^FDA^FS~CC!!FO0,10!FDB!FS!XZ")
+	if err := label.DeleteField(0); err != nil {
+		t.Fatal(err)
+	}
+	if got := label.ZPL(); got != "^XA^FX heading~CC!!FO0,10!FDB!FS!XZ" {
+		t.Fatalf("ZPL %q", got)
+	}
+	want := []Field{{ZPL: "!FO0,10!FDB!FS", Data: "B", HasData: true}}
+	if got := label.Fields(); !slices.Equal(got, want) {
+		t.Errorf("fields\n got %#v\nwant %#v", got, want)
+	}
+}
+
 func TestInsertField(t *testing.T) {
 	src := "^XA^FO0,0^FDA^FS^FO0,10^FDB^FS^XZ"
+	bang := "^XA^CC!!FO0,0!FDA!FS!XZ"
 	text := []Command{NewFieldOrigin(1, 1), NewFieldData("Z")}
 	box := []Command{NewFieldOrigin(8, 9), NewGraphicBox(4, 5, 1)}
 	tests := []struct {
 		name  string
+		src   string
 		index int
 		cmds  []Command
 		want  string
 	}{
 		{
 			name:  "start",
+			src:   src,
 			index: 0,
 			cmds:  text,
 			want:  "^XA^FO1,1^FDZ^FS^FO0,0^FDA^FS^FO0,10^FDB^FS^XZ",
 		},
 		{
 			name:  "middle",
+			src:   src,
 			index: 1,
 			cmds:  text,
 			want:  "^XA^FO0,0^FDA^FS^FO1,1^FDZ^FS^FO0,10^FDB^FS^XZ",
 		},
 		{
 			name:  "end",
+			src:   src,
 			index: 2,
 			cmds:  text,
 			want:  "^XA^FO0,0^FDA^FS^FO0,10^FDB^FS^FO1,1^FDZ^FS^XZ",
 		},
 		{
 			name:  "box gets separator",
+			src:   src,
 			index: 2,
 			cmds:  box,
 			want:  "^XA^FO0,0^FDA^FS^FO0,10^FDB^FS^FO8,9^GB4,5,1,B,0^FS^XZ",
 		},
+		{
+			name:  "start, caret changed",
+			src:   bang,
+			index: 0,
+			cmds:  text,
+			want:  "^XA^CC!!FO1,1!FDZ!FS!FO0,0!FDA!FS!XZ",
+		},
+		{
+			name:  "end, caret changed",
+			src:   bang,
+			index: 1,
+			cmds:  text,
+			want:  "^XA^CC!!FO0,0!FDA!FS!FO1,1!FDZ!FS!XZ",
+		},
+		{
+			name:  "box gets separator, caret changed",
+			src:   bang,
+			index: 1,
+			cmds:  box,
+			want:  "^XA^CC!!FO0,0!FDA!FS!FO8,9!GB4,5,1,B,0!FS!XZ",
+		},
+		{
+			name:  "control command gets the tilde in force",
+			src:   "^XA^CC!!CT+!FO0,0!FDA!FS!XZ",
+			index: 1,
+			cmds:  []Command{NewFieldOrigin(8, 9), NewGraphicFieldASCII(1, "FF~HI")},
+			want:  "^XA^CC!!CT+!FO0,0!FDA!FS!FO8,9!GFA,2,2,1,FF+HI!FS!XZ",
+		},
+		{
+			name:  "block with no ^XZ after a prefix change",
+			src:   "^XA^FO0,0^FDA^FS^CC!",
+			index: 1,
+			cmds:  text,
+			want:  "^XA^FO0,0^FDA^FS^CC!!FO1,1!FDZ!FS",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			label := mustParse(t, src)
+			label := mustParse(t, tt.src)
 			if err := label.InsertField(tt.index, tt.cmds...); err != nil {
 				t.Fatal(err)
 			}
@@ -458,6 +637,9 @@ func TestInsertFieldReadsBack(t *testing.T) {
 func TestInsertFieldRefused(t *testing.T) {
 	src := "^XA^FO0,0^FDA^FS^XZ"
 	open := "^XA^FO0,0^FDopen^XZ"
+	// Its count would take the ^FS and the start of the next field as data.
+	short := NewGraphicFieldBinary(1, []byte("X"))
+	short.DataBytes = 8
 	tests := []struct {
 		name    string
 		src     string
@@ -474,6 +656,12 @@ func TestInsertFieldRefused(t *testing.T) {
 			name:    "nil command",
 			src:     src,
 			cmds:    []Command{NewFieldOrigin(0, 0), nil},
+			wantErr: "nil command",
+		},
+		{
+			name:    "nil pointer as a command",
+			src:     src,
+			cmds:    []Command{NewFieldOrigin(0, 0), (*FieldData)(nil)},
 			wantErr: "nil command",
 		},
 		{
@@ -501,6 +689,31 @@ func TestInsertFieldRefused(t *testing.T) {
 			cmds:    []Command{NewFieldOrigin(1, 2), NewFieldData("Z")},
 			wantErr: "no ^FS",
 		},
+		{
+			name:    "data that holds the caret in force",
+			src:     "^XA^CC!!FO0,0!FDA!FS!XZ",
+			cmds:    []Command{NewFieldOrigin(0, 0), NewFieldData("Hi!")},
+			wantErr: "the caret is ! and the tilde is ~",
+		},
+		{
+			name:    "a command that changes the prefixes",
+			src:     src,
+			cmds:    []Command{NewFieldOrigin(0, 0), NewComment("x^CC!")},
+			wantErr: "^CC or ^CT",
+		},
+		{
+			name:    "after a ^CC that has no character yet",
+			src:     "^XA^FO0,0^FDA^FS^CC",
+			index:   1,
+			cmds:    []Command{NewFieldOrigin(1, 2), NewFieldData("Z")},
+			wantErr: "would not read the new field",
+		},
+		{
+			name:    "a graphic that counts more bytes than it holds",
+			src:     src,
+			cmds:    []Command{NewFieldOrigin(1, 2), short},
+			wantErr: "would not read the new field",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -514,4 +727,78 @@ func TestInsertFieldRefused(t *testing.T) {
 			}
 		})
 	}
+}
+
+// An edit of one field leaves every other field reading as it did, and an
+// edit that is refused leaves the label as it was.
+func FuzzEditFields(f *testing.F) {
+	for _, src := range roundTripInputs() {
+		f.Add(src, "A!^~_b+", 0)
+	}
+	for _, label := range fixtureLabels(f) {
+		f.Add(label.zpl, "x", 1)
+	}
+	f.Add("^XA^A^FS^A^FS^A^^FSA^GB", "x", 2)                          // text after ^FS, and a lone caret that stays
+	f.Add("^XA^FH^FS^FD_00", "x", 1)                                  // a ^FH in a field with no data
+	f.Add("^XA^FO0,0^FDA^FS^CC", "x", 1)                              // a ^CC with no character yet
+	f.Add("^XA^A^FS^A^FS^FD0^FS\r\r", "x", 2)                         // a line break that stays behind
+	f.Add("^XA^FX heading^FO0,0^FDA^FS~CC!!FO0,10!FDB!FS!XZ", "x", 0) // a comment before the field, a control command after it
+	f.Fuzz(func(t *testing.T, src, data string, index int) {
+		for n, label := range mustParseAll(t, src) {
+			before, part := label.Fields(), label.ZPL()
+			if index < 0 || index > len(before) {
+				continue
+			}
+
+			if index < len(before) {
+				if err := label.SetFieldData(index, data); err != nil {
+					if label.ZPL() != part {
+						t.Fatalf("SetFieldData(%d, %q) on %q failed with %v and left %q", index, data, part, err, label.ZPL())
+					}
+				} else {
+					// The field's own text changes with its data.
+					want, after := slices.Clone(before), label.Fields()
+					want[index].Data = data
+					if len(after) == len(want) {
+						want[index].ZPL = after[index].ZPL
+					}
+					if !slices.Equal(after, want) {
+						t.Fatalf("SetFieldData(%d, %q) on %q left %q", index, data, part, label.ZPL())
+					}
+				}
+
+				label = mustParseAll(t, src)[n]
+				if err := label.DeleteField(index); err != nil {
+					t.Fatalf("DeleteField(%d) on %q: %v", index, part, err)
+				}
+				// White space left behind can become the end of the line of
+				// the field before. Every other field keeps its exact text.
+				want, after := slices.Delete(slices.Clone(before), index, index+1), label.Fields()
+				if index > 0 && len(after) == len(want) {
+					if grown, ok := strings.CutPrefix(after[index-1].ZPL, want[index-1].ZPL); ok && strings.TrimSpace(grown) == "" {
+						want[index-1].ZPL = after[index-1].ZPL
+					}
+				}
+				if !slices.Equal(after, want) {
+					t.Fatalf("DeleteField(%d) on %q left %q", index, part, label.ZPL())
+				}
+			}
+
+			label = mustParseAll(t, src)[n]
+			if err := label.InsertField(index, NewFieldOrigin(1, 2), NewFieldData("x")); err != nil {
+				if label.ZPL() != part {
+					t.Fatalf("InsertField(%d) on %q failed with %v and left %q", index, part, err, label.ZPL())
+				}
+				continue
+			}
+			after := label.Fields()
+			if len(after) != len(before)+1 || !slices.Equal(slices.Delete(slices.Clone(after), index, index+1), before) {
+				t.Fatalf("InsertField(%d) on %q left %q", index, part, label.ZPL())
+			}
+			// The new field reads as it was written, but for its three prefixes.
+			if field := after[index]; field.Data != "x" || len(field.ZPL) != 13 || field.ZPL[1:6] != "FO1,2" || field.ZPL[7:10] != "FDx" || field.ZPL[11:] != "FS" {
+				t.Fatalf("InsertField(%d) on %q wrote the field as %q", index, part, field.ZPL)
+			}
+		}
+	})
 }

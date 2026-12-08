@@ -1,6 +1,7 @@
 package zpl
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -10,9 +11,18 @@ import (
 // commands. For ZPL with several labels, use ParseAll: Parse keeps only the
 // first label's part of zpl, or all of zpl when no block prints.
 //
-// Parse keeps a field command it does not read, such as ^FN1, as a
-// [RawCommand], and leaves out any other command it does not know. It
-// reports no error for either.
+// Parse keeps a field command it makes no command of its own from, such as
+// ^FN1 or a ^BQ with no ^FD, as a [RawCommand], and leaves out
+// any other command it does not know. It reports no error for either.
+//
+// Parse gives the commands of a field as a printer acts on them, not as they
+// are written: the field's other commands in their order, and then the one
+// command that prints. A ^FH that no data follows comes after a command that
+// writes field data, so that it cannot change how that data reads. A barcode
+// that prints takes the field's last ^FD or ^FV as its Data; a QR code's Data
+// is what follows the switches. A box that prints in a
+// field with a barcode command has its thickness as its Height, because it
+// prints as a line. See [FieldGroup].
 //
 // ^CC and ^CT change the characters a command starts with, and ^CD changes
 // the delimiter, the character that separates a command's parameters. Parse
@@ -68,9 +78,10 @@ func Parse(zpl string) (*Label, error) {
 // when it holds a graphic, field data that is not empty, or a barcode with
 // data: see [Label.HasDrawableContent]. The other blocks, such as a
 // setup-only block, are skipped. A final block missing its ^XZ is kept.
-// ParseAll keeps a field command it does not read, such as ^FN1, as a
-// [RawCommand], and leaves out any other command it does not know. It
-// reports no error for either.
+// ParseAll keeps a field command it makes no command of its own from, such as
+// ^FN1 or a ^BQ with no ^FD, as a [RawCommand], and leaves out
+// any other command it does not know. It reports no error for either. It
+// gives the commands of a field as a printer acts on them, as [Parse] does.
 //
 // Each label keeps its part of zpl, so when at least one block prints, the
 // ZPL of the returned labels, joined, equals zpl. A label's part ends with
@@ -83,7 +94,7 @@ func Parse(zpl string) (*Label, error) {
 func ParseAll(zpl string) ([]*Label, error) {
 	labels := make([]*Label, 0)
 	for _, format := range parseFormats(zpl, defaultCharacters) {
-		if format.HasDrawableContent() {
+		if drawable(format.commands) {
 			labels = append(labels, format)
 		}
 	}
@@ -215,7 +226,8 @@ func splitSourceCommands(input string, characters commandCharacters) ([]sourceCo
 			hexIndicator = fieldHexIndicator(cmd.text)
 		case "FD", "FV":
 			cmd.hexIndicator, hexIndicator = hexIndicator, 0
-		case "FS", "XA":
+		case "FS", "XA", "GF":
+			// A ^GF ends its field, as a ^FS does, so the indicator ends with it.
 			hexIndicator = 0
 		}
 
@@ -230,7 +242,8 @@ func splitSourceCommands(input string, characters commandCharacters) ([]sourceCo
 		switch commands[i].code {
 		case "FD", "FV":
 			dataFollows = true
-		case "FS", "XA", "XZ":
+		case "FS", "XA", "XZ", "GF":
+			// A ^GF ends its field, here or at the ^FS after it.
 			dataFollows = false
 		case "FH":
 			commands[i].dataFollows = dataFollows
@@ -382,16 +395,25 @@ func writtenText(cmd sourceCommand) string {
 	return strings.TrimRight(commandStartToSpace.Replace(text), " \t\r\n")
 }
 
+// fieldEnd is what ends a field in a label's source.
+type fieldEnd uint8
+
+const (
+	fieldEndBlock fieldEnd = iota // nothing: the field runs to the end of its block
+	fieldEndFS                    // its ^FS
+	fieldEndGF                    // a ^GF that no ^FS follows
+)
+
 // sourceField is one field in a label's source: its first field command
-// through its ^FS, the text written after the ^FS, and the line break after
-// that.
+// through what ends it. That is its ^FS with the text and the line break
+// after it, a ^GF that no ^FS follows, or the end of its block.
 type sourceField struct {
 	start, end         int           // span in the source text
 	dataStart, dataEnd int           // the ^FD or ^FV data inside the span; set only when hasData
 	hasData            bool          // the field has a ^FD or ^FV command
-	closed             bool          // the field ends with ^FS
+	ends               fieldEnd      // what ends the field
 	hexIndicator       byte          // the ^FH indicator the data is read with; 0 when it has none
-	characterSet       int           // the ^CI set in force where the data is read; set only when hasData
+	characterSet       int           // the ^CI set in force where the field ends; set only when hasData
 	kind               FieldKind     // what the field is
 	hasOrigin, typeset bool          // as Field.HasOrigin and Field.Typeset
 	justification      Justification // as Field.Justification
@@ -406,23 +428,26 @@ type sourceField struct {
 // ones after its ^XA and before its ^XZ. blockEnd is where its ^XZ starts, or
 // the end of the text when it has none.
 //
-// A field opens at its first field command and closes at ^FS. The other
+// A field opens at its first field command and closes at ^FS, or after a ^GF
+// graphic that no ^FS follows: a printer ends the field there. The other
 // commands open no field, so the ones written between two fields belong to
 // neither. A block starts at set 28, UTF-8, at font 0 with no size, in normal
-// orientation, and left-justified, as the renderer does.
+// orientation, and left-justified, as the renderer does. The field's kind,
+// font and character set are decided when it closes: a printer prints the
+// field then.
 func sourceFields(commands []sourceCommand, blockEnd int) []sourceField {
 	var fields []sourceField
 	var field sourceField
+	var codes []string
 	open := false
 	characterSet := CharSetUTF8
 
-	// The font of a field's text is decided where the text is read.
 	// defaultFont is the font, the height and the width that the last ^CF
 	// set, and the rotation that the last ^FW set. It lasts until changed.
 	// fieldFont is the open field's ^A, and it ends with the field. A part
 	// of it that is zero takes the default's, so it is the zero ScalableFont
 	// when the field has none. The field's ^TB turns the text when it names
-	// a rotation.
+	// a rotation. Both are read when the field closes.
 	defaultFont := ScalableFont{Font: Font0, Orientation: OrientationNormal}
 	// defaultJustify is the justification a ^FO or a ^FT with no z of its own
 	// takes, which ^FW sets.
@@ -430,7 +455,36 @@ func sourceFields(commands []sourceCommand, blockEnd int) []sourceField {
 	var fieldFont ScalableFont
 	var blockRotation Orientation // the rotation that the open field's last ^TB or ^FB names: 0 for a ^FB, and for a ^TB that names none
 
-	for _, cmd := range commands {
+	// closeField ends the open field at end, for the reason ends, and records
+	// what it prints, and the font and character set in force at its end. A
+	// field with no data keeps the zero font and set, and a ^SN keeps the font
+	// only.
+	closeField := func(end int, ends fieldEnd) {
+		field.end, field.ends = end, ends
+		field.kind = fieldKind(codes)
+		if field.hasData || slices.Contains(codes, "SN") {
+			field.font = defaultFont
+			if fieldFont.Font != 0 {
+				field.font.Font = fieldFont.Font
+			}
+			if fieldFont.Orientation != 0 {
+				field.font.Orientation = fieldFont.Orientation
+			}
+			if fieldFont.Height != 0 || fieldFont.Width != 0 {
+				field.font.Height, field.font.Width = fieldFont.Height, fieldFont.Width
+			}
+			if blockRotation != 0 {
+				field.font.Orientation = blockRotation
+			}
+		}
+		if field.hasData {
+			field.characterSet = characterSet
+		}
+		fields = append(fields, field)
+		open = false
+	}
+
+	for i, cmd := range commands {
 		switch cmd.code {
 		case "CI":
 			characterSet = characterSetParam(cmd)
@@ -463,23 +517,10 @@ func sourceFields(commands []sourceCommand, blockEnd int) []sourceField {
 			open = true
 			field = sourceField{start: cmd.start, characters: cmd.characters}
 			fieldFont, blockRotation = ScalableFont{}, 0
+			codes = nil
 		}
+		codes = append(codes, cmd.code)
 
-		// The kind that comes later in the FieldKind list wins.
-		kind := FieldOther
-		switch {
-		case cmd.code == "RF":
-			kind = FieldRFID
-		case strings.HasPrefix(cmd.code, "B") && cmd.code != "BY":
-			kind = FieldBarcode
-		case strings.HasPrefix(cmd.code, "G"), cmd.code == "XG", cmd.code == "IM", cmd.code == "IL":
-			kind = FieldGraphic
-		case cmd.code == "FD", cmd.code == "FV", cmd.code == "SN":
-			kind = FieldText
-		}
-		field.kind = max(field.kind, kind)
-
-		// The font is the one in force where the text is read.
 		switch {
 		case strings.HasPrefix(cmd.code, "A"):
 			fieldFont = scalableFont(cmd)
@@ -488,20 +529,6 @@ func sourceFields(commands []sourceCommand, blockEnd int) []sourceField {
 		case cmd.code == "FB":
 			// A field draws in its last block, and a ^FB turns nothing.
 			blockRotation = 0
-		case cmd.code == "FD", cmd.code == "FV", cmd.code == "SN":
-			field.font = defaultFont
-			if fieldFont.Font != 0 {
-				field.font.Font = fieldFont.Font
-			}
-			if fieldFont.Orientation != 0 {
-				field.font.Orientation = fieldFont.Orientation
-			}
-			if fieldFont.Height != 0 || fieldFont.Width != 0 {
-				field.font.Height, field.font.Width = fieldFont.Height, fieldFont.Width
-			}
-			if blockRotation != 0 {
-				field.font.Orientation = blockRotation
-			}
 		}
 
 		textStart := cmd.end - len(cmd.text)
@@ -524,7 +551,6 @@ func sourceFields(commands []sourceCommand, blockEnd int) []sourceField {
 			field.dataEnd = cmd.end
 			field.hexIndicator = cmd.hexIndicator
 			field.dataCharacters = cmd.characters
-			field.characterSet = characterSet
 		case "FS":
 			// Text after ^FS was read as part of it, so the field takes it up
 			// to its last byte that is not white space: left behind, the
@@ -533,24 +559,51 @@ func sourceFields(commands []sourceCommand, blockEnd int) []sourceField {
 			// line break itself. A blank line or an indent after the line
 			// break belongs to no field.
 			rest := cmd.text[len(strings.TrimRight(cmd.text, " \t\r\n")):]
-			field.end = cmd.end - len(rest)
+			end := cmd.end - len(rest)
 			if i := strings.IndexAny(rest, "\r\n"); i >= 0 {
-				field.end += i + 1
+				end += i + 1
 				if strings.HasPrefix(rest[i:], "\r\n") {
-					field.end++
+					end++
 				}
 			}
-			field.closed = true
-			fields = append(fields, field)
-			open = false
+			closeField(end, fieldEndFS)
+		case "GF":
+			if gfEndsField(commands, i) {
+				closeField(cmd.end, fieldEndGF)
+			}
 		}
 	}
 
 	if open {
-		field.end = blockEnd
-		fields = append(fields, field)
+		closeField(blockEnd, fieldEndBlock)
 	}
 	return fields
+}
+
+// fieldKind is what a field with these command codes is: what a printer
+// prints for it, as resolveField says.
+func fieldKind(codes []string) FieldKind {
+	if slices.Contains(codes, "RF") {
+		return FieldRFID
+	}
+	// A ^XG, ^IM or ^IL draws itself, so a field with one is a graphic unless
+	// a barcode prints. A ^GF prints as a shape does, through resolveField.
+	image := slices.ContainsFunc(codes, func(code string) bool {
+		return code == "XG" || code == "IM" || code == "IL"
+	})
+	what := "" // the code of the command that prints: a barcode, a shape, a symbol, or the data
+	if fp := resolveField(codes); fp.what >= 0 {
+		what = codes[fp.what]
+	}
+	switch {
+	case strings.HasPrefix(what, "B"):
+		return FieldBarcode
+	case strings.HasPrefix(what, "G"), image:
+		return FieldGraphic
+	case what != "", slices.Contains(codes, "SN"):
+		return FieldText
+	}
+	return FieldOther
 }
 
 // isFieldCommand reports whether a command belongs to one field: it places
@@ -568,6 +621,19 @@ func isFieldCommand(code string) bool {
 	return code[0] == 'A' || code[0] == 'B' || code[0] == 'G'
 }
 
+// gfEndsField reports whether the ^GF at commands[i] ends its field: whether
+// the next command that is not a ~ command, which a printer acts on at once,
+// is something other than its ^FS.
+func gfEndsField(commands []sourceCommand, i int) bool {
+	for _, cmd := range commands[i+1:] {
+		if strings.HasPrefix(cmd.code, "~") {
+			continue
+		}
+		return cmd.code != "FS"
+	}
+	return true
+}
+
 // parser builds labels from source commands.
 type parser struct {
 	input      string
@@ -578,8 +644,12 @@ type parser struct {
 	xaIndex    int    // index of the open block's ^XA command
 	// fieldStart is where the open field's commands start in label.commands,
 	// or -1 when no field is open. A field opens at its first field command,
-	// as sourceFields reads it, and ends at its ^FS or at the end of its block.
+	// as sourceFields reads it, and ends at its ^FS, after a ^GF that no ^FS
+	// follows, or at the end of its block.
 	fieldStart int
+	// fieldCodes are the source codes of the commands the open field holds,
+	// in order, one for each command in label.commands[fieldStart:].
+	fieldCodes []string
 	formats    []*Label // every block read so far, drawable or not
 }
 
@@ -608,6 +678,7 @@ func (p *parser) parseCommand(cmd sourceCommand) {
 		// A block still open here never saw its ^XZ, and is dropped.
 		p.label = NewLabel()
 		p.fieldStart = -1
+		p.fieldCodes = nil
 		p.xaIndex = p.next - 1
 		return
 	case "XZ":
@@ -624,7 +695,9 @@ func (p *parser) parseCommand(cmd sourceCommand) {
 
 	if p.fieldStart < 0 && isFieldCommand(cmd.code) {
 		p.fieldStart = len(p.label.commands)
+		p.fieldCodes = nil
 	}
+	before := len(p.label.commands)
 
 	switch cmd.code {
 	case "FO":
@@ -645,7 +718,8 @@ func (p *parser) parseCommand(cmd sourceCommand) {
 		p.label.Add(NewFieldReverse())
 	case "FW":
 		p.parseFieldDirection(cmd)
-	case "A0", "A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9",
+	// A ^A with no font letter has the code A: it takes the ^CF font.
+	case "A", "A0", "A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9",
 		"AA", "AB", "AC", "AD", "AE", "AF", "AG", "AH", "AI", "AJ",
 		"AK", "AL", "AM", "AN", "AO", "AP", "AQ", "AR", "AS", "AT",
 		"AU", "AV", "AW", "AX", "AY", "AZ":
@@ -703,40 +777,203 @@ func (p *parser) parseCommand(cmd sourceCommand) {
 			p.keepAsWritten(cmd)
 		}
 	}
+	if p.fieldStart >= 0 {
+		// A command adds one command to the label or none.
+		if len(p.label.commands) > before {
+			p.fieldCodes = append(p.fieldCodes, cmd.code)
+		}
+		// p.next has already moved past cmd. A ^GF followed by its ^FS waits
+		// for that ^FS, so the field keeps the ^FS in its span.
+		if cmd.code == "GF" && gfEndsField(p.commands, p.next-1) {
+			p.endField()
+		}
+	}
 }
 
 // keepAsWritten adds cmd as a RawCommand. It is for a field command that the
 // parser makes no command of its own from: one it does not read, such as
-// ^FN1, and one that draws nothing, such as a ^BD with no data. Its field
-// then stays a field, of its kind, when the label writes generated ZPL.
+// ^FN1, and one that draws nothing, such as a ^GF with no data.
 func (p *parser) keepAsWritten(cmd sourceCommand) {
 	p.label.Add(NewRawCommand("^" + cmd.code + writtenText(cmd)))
 }
 
-// endField ends the open field, at its ^FS or at the end of its block. A
-// field ends at its last command when that command ends it and is the one
-// command of the field that draws. Any other field becomes one FieldGroup:
-// one with a ^A after its ^FD, one that draws nothing, one with two commands
-// that draw, such as a ^GF and a ^FD, and one in which a Code 128 or PDF417
-// with no data waits for its data.
+// endField ends the open field, at its ^FS, after a ^GF that no ^FS follows,
+// or at the end of its block.
+// resolveField says what the field prints, and placeField puts its commands
+// as a Zebra acts on them. The field becomes one FieldGroup when placeField
+// keeps a command that would draw as written, because the label writes a
+// line break after each flat command and a printer reads one after a kept
+// ^FD as its data, and when its last command does not draw, because nothing
+// else writes its ^FS. Otherwise its commands stay flat.
 func (p *parser) endField() {
-	start := p.fieldStart
-	p.fieldStart = -1
-	commands := p.label.commands
-	if start < 0 || len(commands) == start {
+	start, codes := p.fieldStart, p.fieldCodes
+	p.fieldStart, p.fieldCodes = -1, nil
+	if start < 0 || len(p.label.commands) == start {
 		return
 	}
-	drawers := 0 // the field's commands that draw
-	for _, cmd := range commands[start:] {
-		if draws(cmd) {
-			drawers++
+	commands, kept := placeField(p.label.commands[start:], codes)
+	if kept || !draws(commands[len(commands)-1]) {
+		commands = []Command{NewFieldGroup(commands...)}
+	}
+	p.label.commands = append(p.label.commands[:start], commands...)
+}
+
+// fieldPrint is what a Zebra prints for one field. A printer prints one
+// thing for a field, when the field ends. Each index is into the field's
+// commands, or -1 for none.
+type fieldPrint struct {
+	what int  // the command that prints
+	data int  // the field's data: its last ^FD or ^FV
+	line bool // what prints is a box in a field with a barcode command: it prints as a line, its width by its thickness
+}
+
+// resolveField says what a Zebra prints for the field whose commands have
+// these codes:
+//
+//   - The field's data is its last ^FD or ^FV.
+//   - A barcode or a ^GS symbol takes the data, wherever they stand.
+//   - A shape (^GB, ^GC, ^GD, ^GE) or a ^GF graphic takes no data, and prints alone.
+//   - The last of the field's barcodes, symbols and shapes is what prints.
+//     A ^A after the last shape leaves the shape out.
+//   - A box that prints in a field with a barcode command prints as a line.
+//   - With none of them, the data prints as text.
+//   - In a field with a ^RF, the data is the tag's: no barcode or symbol
+//     takes it. What prints is then a shape or the data, which stays a
+//     FieldData that the renderer leaves out.
+//
+// A ^XG, ^IM or ^IL draws itself, and is no part of this.
+func resolveField(codes []string) fieldPrint {
+	data, taker, shape, font := -1, -1, -1, -1
+	rfid, barcode := false, false
+	for i, code := range codes {
+		switch {
+		case code == "FD", code == "FV":
+			data = i
+		case code == "GB", code == "GC", code == "GD", code == "GE", code == "GF":
+			shape = i
+		case code == "GS":
+			taker = i
+		case code == "RF":
+			rfid = true
+		case strings.HasPrefix(code, "A"):
+			font = i
+		case strings.HasPrefix(code, "B") && code != "BY":
+			taker, barcode = i, true
 		}
 	}
-	if drawers == 1 && EndsField(commands[len(commands)-1]) {
-		return
+	if font > shape {
+		shape = -1
 	}
-	group := NewFieldGroup(commands[start:]...)
-	p.label.commands = append(p.label.commands[:start], group)
+	if rfid {
+		taker = -1
+	}
+	switch {
+	case shape > taker:
+		return fieldPrint{what: shape, data: data, line: barcode && codes[shape] == "GB"}
+	case taker >= 0:
+		return fieldPrint{what: taker, data: data}
+	}
+	return fieldPrint{what: data, data: data}
+}
+
+// placeField returns the commands of a field as a Zebra acts on them: every
+// command that does not print, in its order, and then the one that prints,
+// so that every ^FO, ^A and ^FR of the field is read before it. A command
+// that would draw and prints nothing here is kept as written, and kept
+// reports that there is one. The command that prints is changed in place: a
+// barcode takes the field's data, and that ^FD is left out, and a box that
+// prints as a line gets its thickness as its height. codes are the source
+// codes of commands.
+//
+// A ^FH the parser kept has no data after it. It goes after the command that
+// prints only when that command writes field data, a barcode or a ^FD: read
+// before the data, it would decode it. When a shape or a ^GF prints, the ^FH
+// keeps its place among the other commands, so it does not land between the
+// graphic and its ^FS.
+func placeField(commands []Command, codes []string) (placed []Command, kept bool) {
+	fp := resolveField(codes)
+	// prints is the command that prints, at is its index, and taken is the
+	// index of the field data a barcode takes.
+	var prints Command
+	at, taken := -1, -1
+	if fp.what >= 0 {
+		switch cmd := commands[fp.what].(type) {
+		case barcodeCommand:
+			// With no ^FD the barcode stays as written, because a barcode
+			// always writes one.
+			if fp.data >= 0 {
+				takeFieldData(cmd, commands[fp.data].(*FieldData).Data)
+				prints, at, taken = cmd, fp.what, fp.data
+			}
+		case *RawCommand:
+			// A barcode or a symbol that the parser does not read: its
+			// data draws as text (issues 44 to 47). A ^GF with no dots, or
+			// in a format the parser does not read, draws nothing and takes
+			// no data, so the field's data does not print either.
+			if codes[fp.what] != "GF" && fp.data >= 0 {
+				prints, at = commands[fp.data], fp.data
+			}
+		default:
+			prints, at = cmd, fp.what
+		}
+	}
+	if box, ok := prints.(*GraphicBox); ok && fp.line {
+		box.Height = box.Thickness
+	}
+
+	writesData := false
+	switch prints.(type) {
+	case barcodeCommand, *FieldData:
+		writesData = true
+	}
+	var hexIndicators []Command
+	for i, cmd := range commands {
+		if i == at || i == taken {
+			continue
+		}
+		if writesData && codes[i] == "FH" {
+			hexIndicators = append(hexIndicators, cmd)
+			continue
+		}
+		switch v := cmd.(type) {
+		case barcodeCommand:
+			cmd, kept = NewRawCommand(v.command()), true
+		case *FieldData, *GraphicBox, *GraphicCircle, *GraphicDiagonalLine, *GraphicEllipse:
+			cmd, kept = NewRawCommand(strings.TrimSuffix(v.ZPL(), "^FS")), true
+		}
+		placed = append(placed, cmd)
+	}
+	if prints != nil {
+		placed = append(placed, prints)
+	}
+	return append(placed, hexIndicators...), kept
+}
+
+// takeFieldData gives bc, the barcode a field prints, the field's data. A QR
+// code's data starts with its switches, as in "MA,HelloWorld".
+func takeFieldData(bc barcodeCommand, text string) {
+	switch bc := bc.(type) {
+	case *BarcodeCode128:
+		bc.Data = text
+	case *BarcodeDataMatrix:
+		bc.Data = text
+	case *BarcodePDF417:
+		bc.Data = text
+	case *BarcodeAztec:
+		bc.Data = text
+	case *BarcodeMaxiCode:
+		bc.Data = text
+	case *BarcodeCodabar:
+		bc.Data = text
+	case *BarcodeQR:
+		mixedMode, switches, data := readQRFieldData(text)
+		bc.ErrorCorrection, bc.ManualInput = readQRSwitches(switches)
+		bc.MixedMode, bc.Data = mixedMode, data
+		if switches != bc.standardSwitches() {
+			bc.RawSwitches = switches
+		}
+		bc.OmitSwitches = switches == ""
+	}
 }
 
 // closeFormat ends the open block and keeps its label. inner are the block's
@@ -860,8 +1097,8 @@ func fieldHexIndicator(text string) byte {
 }
 
 func (p *parser) parseFieldData(cmd sourceCommand) {
-	// An empty ^FD is still a field: it uses up the ^FB, ^FR or barcode
-	// command before it, which must not reach the next field.
+	// An empty ^FD is kept, so that endField can tell a field whose data is
+	// empty from a field with no ^FD at all.
 	p.label.Add(NewFieldData(fieldData(cmd)))
 }
 
@@ -884,13 +1121,19 @@ func (p *parser) parsePrintQuantity(cmd sourceCommand) {
 }
 
 // scalableFont reads a ^A command as it is written. A part the command
-// leaves out is zero. A ^A@ names a font file, and its font reads as '@'.
+// leaves out is zero: a ^A with no font letter has the zero Font. A ^A@
+// names a font file, and its font reads as '@'.
 func scalableFont(cmd sourceCommand) ScalableFont {
 	var font Font
 	if len(cmd.code) > 1 {
 		font = Font(cmd.code[1])
 	}
 	params := splitParams(cmd)
+	// A ScalableFont with no font and an orientation writes a NUL where the
+	// font letter goes: the orientation is the letter after it.
+	if font == 0 && len(params) > 0 {
+		params[0] = strings.TrimPrefix(params[0], "\x00")
+	}
 	return ScalableFont{
 		Font:        font,
 		Orientation: letterParam(params, 0, Orientation(0)),
@@ -955,30 +1198,6 @@ func (p *parser) parseBarcodeDefault(cmd sourceCommand) {
 	p.label.Add(NewBarcodeDefault(moduleWidth, ratio, height))
 }
 
-// readBarcodeFieldData takes the data of the barcode command just read: the
-// next ^FD or ^FV of its field, hex-decoded when a ^FH comes before it. A
-// command on the way, such as ^BY, ^FR or a comment, takes effect before the
-// barcode. Another barcode or a graphic, which draws for itself, or the end
-// of the field, ends the search and is left for the main loop.
-func (p *parser) readBarcodeFieldData() (data string, ok bool) {
-	for p.next < len(p.commands) {
-		cmd := p.commands[p.next]
-
-		switch {
-		case cmd.code == "FD", cmd.code == "FV":
-			p.next++
-			return fieldData(cmd), true
-		// The end of the field, another barcode (^BY is none) or a graphic.
-		case cmd.code == "FS", cmd.code == "XA", cmd.code == "XZ",
-			isFieldCommand(cmd.code) && (cmd.code[0] == 'B' || cmd.code[0] == 'G'):
-			return "", false
-		}
-		p.next++
-		p.parseCommand(cmd)
-	}
-	return "", false
-}
-
 func (p *parser) parseBarcodeCode128(cmd sourceCommand) {
 	params := splitParams(cmd)
 	orient := letterParam(params, 0, Orientation(0))
@@ -988,25 +1207,17 @@ func (p *parser) parseBarcodeCode128(cmd sourceCommand) {
 	checkDigit := letterParam(params, 4, 'N') == 'Y'
 	mode := letterParam(params, 5, Code128Auto)
 
-	// The data is the next ^FD or ^FV of the field. When another barcode or a
-	// graphic comes first, the barcode has no data here, and the renderer
-	// gives it the ^FD that is left in the field, if there is one.
-	data, _ := p.readBarcodeFieldData()
-
-	bc := NewBarcodeCode128(data, height).
+	bc := NewBarcodeCode128("", height).
 		WithOrientation(orient).
 		WithInterpretation(printInterp, interpAbove).
 		WithUCCCheckDigit(checkDigit).
 		WithMode(mode)
-
 	p.label.Add(bc)
 }
 
 func (p *parser) parseBarcodeQR(cmd sourceCommand) {
 	// ^BQ command for QR Code
 	// Format: ^BQa,b,c where a=orientation, b=model (1-2), c=magnification (1-10)
-	// Data format: ^FD[mixed_mode,][error_correction][mode],[data]^FS
-	// e.g., ^FDMA,HelloWorld^FS means Medium error correction, Auto mode, data "HelloWorld"
 	params := splitParams(cmd)
 	orient := letterParam(params, 0, OrientationNormal)
 	model := QRCodeModel(parseInt(getParam(params, 1), 2))
@@ -1014,20 +1225,9 @@ func (p *parser) parseBarcodeQR(cmd sourceCommand) {
 	// leaves the choice to the renderer.
 	magnification := parseInt(getParam(params, 2), 0)
 
-	fieldData, _ := p.readBarcodeFieldData()
-	mixedMode, switches, data := readQRFieldData(fieldData)
-	errorCorrection, manualInput := readQRSwitches(switches)
-
-	bc := NewBarcodeQR(data, magnification).
+	bc := NewBarcodeQR("", magnification).
 		WithOrientation(orient).
-		WithModel(model).
-		WithErrorCorrection(errorCorrection)
-	bc.ManualInput = manualInput
-	bc.MixedMode = mixedMode
-	if switches != bc.standardSwitches() {
-		bc.RawSwitches = switches
-	}
-
+		WithModel(model)
 	p.label.Add(bc)
 }
 
@@ -1050,18 +1250,13 @@ func (p *parser) parseBarcodeDataMatrix(cmd sourceCommand) {
 	}
 	aspectRatio := parseInt(getParam(params, 7), 1) // Square
 
-	data, _ := p.readBarcodeFieldData()
-
-	bc := NewBarcodeDataMatrix(data, height).
+	bc := NewBarcodeDataMatrix("", height).
 		WithOrientation(orient).
-		WithQualityLevel(qualityLevel)
-	if columns > 0 && rows > 0 {
-		bc.WithSize(columns, rows)
-	}
+		WithQualityLevel(qualityLevel).
+		WithSize(columns, rows)
 	bc.FormatID = formatID
 	bc.EscapeChar = escapeChar
 	bc.AspectRatio = aspectRatio
-
 	p.label.Add(bc)
 }
 
@@ -1079,9 +1274,7 @@ func (p *parser) parseBarcodePDF417(cmd sourceCommand) {
 	rows := parseInt(getParam(params, 4), 0)          // Auto
 	truncate := letterParam(params, 5, 'N') == 'Y'
 
-	data, _ := p.readBarcodeFieldData()
-
-	bc := NewBarcodePDF417(data, height).
+	bc := NewBarcodePDF417("", height).
 		WithOrientation(orient).
 		WithSecurityLevel(securityLevel).
 		WithTruncation(truncate)
@@ -1091,7 +1284,6 @@ func (p *parser) parseBarcodePDF417(cmd sourceCommand) {
 	if rows > 0 {
 		bc.WithRows(rows)
 	}
-
 	p.label.Add(bc)
 }
 
@@ -1110,16 +1302,13 @@ func (p *parser) parseBarcodeAztec(cmd sourceCommand) {
 	symbolCount := parseInt(getParam(params, 5), 1)     // Structured append count
 	symbolID := getParam(params, 6)                     // Structured append ID
 
-	data, _ := p.readBarcodeFieldData()
-
-	bc := NewBarcodeAztec(data, magnification).
+	bc := NewBarcodeAztec("", magnification).
 		WithOrientation(orient).
 		WithErrorCorrection(errorCorrection)
 	bc.ECICEnabled = ecic
 	bc.MenuSymbol = menuSymbol
 	bc.SymbolCount = symbolCount
 	bc.SymbolID = symbolID
-
 	p.label.Add(bc)
 }
 
@@ -1129,7 +1318,6 @@ func (p *parser) parseBarcodeCodabar(cmd sourceCommand) {
 		WithOrientation(letterParam(params, 0, Orientation(0))).
 		WithInterpretation(letterParam(params, 3, 'Y') != 'N', letterParam(params, 4, 'N') == 'Y').
 		WithStartStop(letterParam(params, 5, 'A'), letterParam(params, 6, 'A'))
-	bc.Data, _ = p.readBarcodeFieldData()
 	p.label.Add(bc)
 }
 
@@ -1141,14 +1329,7 @@ func (p *parser) parseMaxiCode(cmd sourceCommand) {
 	symbolNumber := parseInt(getParam(params, 1), 1)
 	symbolCount := parseInt(getParam(params, 2), 1)
 
-	data, ok := p.readBarcodeFieldData()
-	if !ok {
-		// A MaxiCode with no field data draws nothing.
-		p.keepAsWritten(cmd)
-		return
-	}
-
-	mc := NewBarcodeMaxiCode(data, mode).
+	mc := NewBarcodeMaxiCode("", mode).
 		WithStructuredAppend(symbolNumber, symbolCount)
 	p.label.Add(mc)
 }

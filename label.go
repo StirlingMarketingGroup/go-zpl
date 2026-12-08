@@ -2,6 +2,7 @@ package zpl
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -11,8 +12,11 @@ import (
 // It implements fmt.Stringer, io.WriterTo, and encoding.TextMarshaler.
 //
 // A Label is not safe for concurrent use while it is built or edited.
-// Several goroutines can render the same label at once: a render only
-// reads it.
+// Several goroutines can render the same label at once: a render reads it,
+// and writes each of its commands through the command's WriteTo. Every
+// command of this package can be written by several goroutines at once. A
+// command of the caller's own must be too, or be written once: call
+// [Label.Parsed] once and share the label it returns.
 type Label struct {
 	commands []Command
 
@@ -167,14 +171,49 @@ func (l *Label) Commands() []Command {
 	return result
 }
 
-// HasDrawableContent reports whether the label holds a graphic, field data
-// that is not empty, or a Code 128, QR, DataMatrix, PDF417, Aztec, MaxiCode
-// or Codabar barcode with data. A command that only sets state, such as a
-// font, a field origin or a comment, does not count. A FieldGroup counts by
-// the commands it holds. [ParseAll] returns only the blocks for which
-// HasDrawableContent is true.
+// Parsed returns a new label: l as [Parse] reads its ZPL, with l's DPI
+// setting. A parsed label whose commands still write its source is read from
+// that source, with the command characters in force where its part of the
+// source starts. Any other label is read from the ZPL it writes. Parsed
+// returns the error of a command that fails to write its ZPL. A printer
+// prints one thing for each field, and Parse works out which: see
+// [FieldGroup]. The renderer draws this label, so a label draws as its ZPL
+// prints, whatever command values write that ZPL.
+//
+// Parsed writes each of the label's commands once, through its WriteTo. A
+// command of the caller's own that gives its text only once, as a reader
+// does, is used up by that write. To ask more than one thing of such a
+// label, call Parsed once and ask the label it returns.
+func (l *Label) Parsed() (*Label, error) {
+	text, source, err := l.written()
+	if err != nil {
+		return nil, err
+	}
+	// The label's own source is read as its block or, when it has no ^XA
+	// block, as all of it.
+	if source {
+		if format := l.parsed.block(text, l.dpi); format != nil {
+			return format, nil
+		}
+	}
+	read, _ := Parse(text)
+	read.dpi = l.dpi
+	return read, nil
+}
+
+// HasDrawableContent reports whether the label, as its ZPL reads (see
+// [Label.Parsed]), holds a graphic, field data that is not empty, or a Code
+// 128, QR, DataMatrix, PDF417, Aztec, MaxiCode or Codabar barcode with data.
+// A command that only sets state, such as a font, a field origin or a
+// comment, does not count, and a label with a command that fails to write
+// its ZPL has none. It writes the label's commands, as [Label.Parsed] does.
+// [ParseAll] returns only the blocks for which HasDrawableContent is true.
 func (l *Label) HasDrawableContent() bool {
-	return l != nil && drawable(l.commands)
+	if l == nil {
+		return false
+	}
+	read, err := l.Parsed()
+	return err == nil && drawable(read.commands)
 }
 
 // drawable reports whether commands hold what HasDrawableContent counts.
@@ -185,7 +224,7 @@ func drawable(commands []Command) bool {
 			if v.Data != "" {
 				return true
 			}
-		case *GraphicBox, *GraphicCircle, *GraphicDiagonalLine, *GraphicEllipse, *GraphicField, *GraphicSymbol:
+		case *GraphicBox, *GraphicCircle, *GraphicDiagonalLine, *GraphicEllipse, *GraphicField:
 			return true
 		case *BarcodeCode128:
 			if v.Data != "" {
@@ -245,18 +284,43 @@ func (l *Label) ZPL() string {
 // commands generate the text they generated when it was parsed. After a
 // builder method (Add, SetSize, and the rest) or a change to a command value
 // alters that text, WriteTo generates it from the commands, as it does for a
-// built label.
+// built label. WriteTo returns the error of a command that fails to write,
+// after the text written before it.
 func (l *Label) WriteTo(w io.Writer) (int64, error) {
-	if l.writesSource() {
-		return strings.NewReader(l.parsed.text[l.parsed.partStart:l.parsed.partEnd]).WriteTo(w)
+	if l.parsed == nil {
+		return l.writeGenerated(w)
 	}
-	return l.writeGenerated(w)
+	text, _, generateErr := l.written()
+	n, err := strings.NewReader(text).WriteTo(w)
+	if err != nil {
+		return n, err
+	}
+	return n, generateErr
 }
 
 // writesSource reports whether the label is a parsed label whose commands
-// still generate what they generated when it was parsed.
+// still generate what they generated when it was parsed. A label with a
+// command that fails to write does not.
 func (l *Label) writesSource() bool {
-	return l.parsed != nil && l.generatedZPL() == l.parsed.generated
+	if l.parsed == nil {
+		return false
+	}
+	_, source, _ := l.written()
+	return source
+}
+
+// written returns the text the label writes, with each command written once.
+// For a parsed label whose commands still generate what they generated when
+// it was parsed, that is its own source, and source is true. For any other
+// label it is the ZPL generated from its commands, up to a command that
+// fails to write, with that command's error.
+func (l *Label) written() (text string, source bool, err error) {
+	var generated strings.Builder
+	_, err = l.writeGenerated(&generated)
+	if err == nil && l.parsed != nil && generated.String() == l.parsed.generated {
+		return l.parsed.text[l.parsed.partStart:l.parsed.partEnd], true, nil
+	}
+	return generated.String(), false, err
 }
 
 // generatedZPL returns the ZPL generated from the label's commands.
@@ -268,6 +332,11 @@ func (l *Label) generatedZPL() string {
 
 // writeGenerated writes the ZPL generated from the label's commands.
 func (l *Label) writeGenerated(w io.Writer) (int64, error) {
+	// A *Label is a Command, and a builder method returns its label, so
+	// l.Add(l.TextField(...)) adds the label to itself.
+	if holdsItself(l, nil) {
+		return 0, errors.New("zpl: the label holds itself, as one of its commands or inside one")
+	}
 	var total int64
 
 	// Start format
@@ -314,7 +383,10 @@ func (l *Label) writeGenerated(w io.Writer) (int64, error) {
 	}
 
 	// Write all commands
-	for _, cmd := range l.commands {
+	for i, cmd := range l.commands {
+		if nilCommand(cmd) {
+			return total, fmt.Errorf("zpl: command %d of the label is a nil %T", i, cmd)
+		}
 		written, err := cmd.WriteTo(w)
 		total += written
 		if err != nil {

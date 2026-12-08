@@ -82,6 +82,40 @@ Codes S31 to S40 hold field data that Zebra's guide does not allow. `MM,Aa@b` pr
 **Features demonstrated:**
 - `^BQ` - the mask a Zebra picks, and manual input outside its character mode
 
+### visual/field_data/label.zpl
+
+A test label of six fields that each hold more than one thing to print: two `^FD`s with a barcode, two with text, a barcode and a box, and a barcode with no data before a reversed box. Every number on it is made up. A caption above each field gives its row number.
+
+`scan.png` is the label printed on a UPS ZP230d at 203 dpi, scanned at 600 dpi and scaled to 203 dpi. It shows that a field's last `^FD` is its data, that a box after a barcode command prints as a line, its width by its thickness, and that a barcode with no data leaves the field's `^FR` to the box after it. The label sets no `^BY`, and the printer kept the module width of a label printed before it, 4 dots, so the printed bars are wider than our render's. The module counts match, and each barcode reads back with the same data. The line under each Code 128 differs too ([#121](https://github.com/StirlingMarketingGroup/go-zpl/issues/121)).
+
+**Features demonstrated:**
+- `^FD` - two in one field, with a barcode and with text
+- `^BC` and `^GB` - a box after a barcode command, with data and without
+- `^FR` - in a field whose barcode has no data
+
+### visual/field_shapes/label.zpl
+
+A test label of twelve fields, A to L, that mix a box with data, a barcode, a second box, a `^A` and a `^FO`, and a `^GF` with data after it. Every number on it is made up. A caption above each field gives its letter.
+
+`scan.png` is the label printed and scanned as `field_data` is, with the printer's module width at 3 dots. It shows that a shape takes no data, that the last of a field's barcodes and shapes prints, that a `^A` after a shape makes the field text, that the last `^FO` places the field, and that a `^GF` ends its field: the `^FD` after it prints at 0,0.
+
+**Features demonstrated:**
+- `^GB` - with data before it, after it and empty, after a barcode, and two in one field
+- `^A` - after a box
+- `^GF` - with a `^FD` and no `^FS` after it
+
+### visual/field_settings/label.zpl
+
+A test label of fourteen fields, A to N, that put a field's settings after its data: a `^A`, a `^FO` and a `^FR` after the `^FD`, data before a barcode command, and a field with no `^FO`. Every number on it is made up. A caption above each field gives its letter.
+
+`scan.png` is the label printed and scanned as `field_shapes` is. It shows that a field's `^A`, `^FO` and `^FR` apply wherever they stand in it, that data before a barcode is its data, that a `^A` before a box leaves only the box, and that a field with no `^FO` prints at 0,0, not where the field before it was. In fields K and L, the printer inverts what is under reversed text, so it prints black on white paper. The renderer draws it white ([#131](https://github.com/StirlingMarketingGroup/go-zpl/issues/131)).
+
+**Features demonstrated:**
+- `^A`, `^FO`, `^FR` - after the field's data
+- `^BC` - after its data, and with a `^A` before or after its data
+- `^GB` and `^GC` - with a `^A` before them, and with a `^A` after them
+- A field with no `^FO`, turned by its `^A`
+
 ## Adding New Test Data
 
 When adding new ZPL samples:

@@ -58,7 +58,18 @@ const (
 	Code128SubsetD Code128Mode = 'D'
 )
 
+// barcodeCommand is a barcode that the parser reads: a command that writes
+// its command and then its field data.
+type barcodeCommand interface {
+	Command
+	command() string
+}
+
 // BarcodeCode128 represents a ^BC command for Code 128 barcodes.
+//
+// Data is what the barcode encodes. With no data it writes ^FD^FS and draws
+// nothing, and a [FieldData] added to the label after it is a field of its
+// own, which draws as text: put the data in the barcode.
 type BarcodeCode128 struct {
 	Orientation         Orientation // 0 follows the field direction (^FW)
 	Height              int         // Bar height in dots; 0 uses the ^BY height
@@ -108,8 +119,9 @@ func (b *BarcodeCode128) WithUCCCheckDigit(enabled bool) *BarcodeCode128 {
 	return b
 }
 
-// ZPL returns the ZPL representation.
-func (b *BarcodeCode128) ZPL() string {
+// command returns the barcode's command and its parameters: what it writes
+// before its field data.
+func (b *BarcodeCode128) command() string {
 	printInterp := 'Y'
 	if !b.PrintInterpretation {
 		printInterp = 'N'
@@ -123,7 +135,12 @@ func (b *BarcodeCode128) ZPL() string {
 		checkDigit = 'Y'
 	}
 	return fmt.Sprintf("^BC%s,%d,%c,%c,%c,%c",
-		b.Orientation, b.Height, printInterp, interpAbove, checkDigit, b.Mode) + fieldDataZPL(b.Data)
+		b.Orientation, b.Height, printInterp, interpAbove, checkDigit, b.Mode)
+}
+
+// ZPL returns the ZPL representation.
+func (b *BarcodeCode128) ZPL() string {
+	return b.command() + fieldDataZPL(b.Data)
 }
 
 // WriteTo writes the ZPL to the writer.
@@ -231,6 +248,11 @@ type QRMixedMode struct {
 }
 
 // BarcodeQR represents a ^BQ command for QR codes.
+//
+// Data is what the barcode encodes. With no data it writes its switches
+// alone, as in ^FDMA,^FS, and draws nothing, and a [FieldData] added to the
+// label after it is a field of its own, which draws as text: put the data in
+// the barcode.
 type BarcodeQR struct {
 	// The renderer does not turn a QR code: Zebra's guide gives ^BQ only normal.
 	Orientation Orientation
@@ -271,6 +293,13 @@ type BarcodeQR struct {
 	// only while it decodes to Path. Otherwise it writes the level, A or M,
 	// and a comma, with M for a level that is none of the four.
 	RawSwitches string
+	// OmitSwitches says the field data wrote no switches: an empty ^FD, or
+	// nothing after a mixed mode switch. The ZPL method then writes none, as
+	// url.URL writes no host under OmitHost. It does so only while the field
+	// data reads back as this barcode: with no Data, at level M and with
+	// automatic input. Otherwise, and by default, it writes the switches, so
+	// a QR code with no data writes ^FDMA,.
+	OmitSwitches bool
 }
 
 // readQRFieldData splits a QR code's field data as a Zebra reads it: any
@@ -331,7 +360,7 @@ func (b *BarcodeQR) fieldData() string {
 	if m := b.MixedMode; m != nil {
 		mixedMode = fmt.Sprintf("D%02d%02d%02X,", min(max(m.Code, 0), 99), min(max(m.Divisions, 0), 99), m.Parity)
 	}
-	if b.RawSwitches != "" {
+	if b.RawSwitches != "" || b.OmitSwitches {
 		raw := mixedMode + b.RawSwitches + b.Data
 		_, switches, data := readQRFieldData(raw)
 		level, manualInput := readQRSwitches(switches)
@@ -374,15 +403,21 @@ func (b *BarcodeQR) WithErrorCorrection(ec QRCodeErrorCorrection) *BarcodeQR {
 	return b
 }
 
-// ZPL returns the ZPL representation.
-func (b *BarcodeQR) ZPL() string {
+// command returns the barcode's command and its parameters: what it writes
+// before its field data.
+func (b *BarcodeQR) command() string {
 	// ^BQo,m,s - o=orientation, m=model, s=magnification, left out at 0
 	out := fmt.Sprintf("^BQ%s,%d", b.Orientation, b.Model)
 	if b.MagnificationFactor != 0 {
 		out += fmt.Sprintf(",%d", b.MagnificationFactor)
 	}
+	return out
+}
+
+// ZPL returns the ZPL representation.
+func (b *BarcodeQR) ZPL() string {
 	// ^FD mixed mode, error correction, data input, a comma, data
-	return out + fieldDataZPL(b.fieldData())
+	return b.command() + fieldDataZPL(b.fieldData())
 }
 
 // WriteTo writes the ZPL to the writer.
@@ -392,6 +427,10 @@ func (b *BarcodeQR) WriteTo(w io.Writer) (int64, error) {
 }
 
 // BarcodeDataMatrix represents a ^BX command for DataMatrix barcodes.
+//
+// Data is what the barcode encodes. With no data it writes ^FD^FS and draws
+// nothing, and a [FieldData] added to the label after it is a field of its
+// own, which draws as text: put the data in the barcode.
 type BarcodeDataMatrix struct {
 	Orientation  Orientation
 	Height       int // Module size (height of individual cells)
@@ -444,11 +483,17 @@ func (b *BarcodeDataMatrix) WithRectangular() *BarcodeDataMatrix {
 	return b
 }
 
-// ZPL returns the ZPL representation.
-func (b *BarcodeDataMatrix) ZPL() string {
+// command returns the barcode's command and its parameters: what it writes
+// before its field data.
+func (b *BarcodeDataMatrix) command() string {
 	return fmt.Sprintf("^BX%s,%d,%d,%d,%d,%d,%c,%d",
 		b.Orientation, b.Height, b.QualityLevel, b.Columns, b.Rows,
-		b.FormatID, b.EscapeChar, b.AspectRatio) + fieldDataZPL(b.Data)
+		b.FormatID, b.EscapeChar, b.AspectRatio)
+}
+
+// ZPL returns the ZPL representation.
+func (b *BarcodeDataMatrix) ZPL() string {
+	return b.command() + fieldDataZPL(b.Data)
 }
 
 // WriteTo writes the ZPL to the writer.
@@ -458,6 +503,10 @@ func (b *BarcodeDataMatrix) WriteTo(w io.Writer) (int64, error) {
 }
 
 // BarcodePDF417 represents a ^B7 command for PDF417 barcodes.
+//
+// Data is what the barcode encodes. With no data it writes ^FD^FS and draws
+// nothing, and a [FieldData] added to the label after it is a field of its
+// own, which draws as text: put the data in the barcode.
 type BarcodePDF417 struct {
 	Orientation   Orientation
 	Height        int  // Height of one row in dots; under 1, the renderer uses three times the module width
@@ -511,14 +560,20 @@ func (b *BarcodePDF417) WithTruncation(truncate bool) *BarcodePDF417 {
 	return b
 }
 
-// ZPL returns the ZPL representation.
-func (b *BarcodePDF417) ZPL() string {
+// command returns the barcode's command and its parameters: what it writes
+// before its field data.
+func (b *BarcodePDF417) command() string {
 	truncate := 'N'
 	if b.Truncate {
 		truncate = 'Y'
 	}
 	return fmt.Sprintf("^B7%s,%d,%d,%d,%d,%c",
-		b.Orientation, b.Height, b.SecurityLevel, b.DataColumns, b.Rows, truncate) + fieldDataZPL(b.Data)
+		b.Orientation, b.Height, b.SecurityLevel, b.DataColumns, b.Rows, truncate)
+}
+
+// ZPL returns the ZPL representation.
+func (b *BarcodePDF417) ZPL() string {
+	return b.command() + fieldDataZPL(b.Data)
 }
 
 // WriteTo writes the ZPL to the writer.
@@ -528,6 +583,10 @@ func (b *BarcodePDF417) WriteTo(w io.Writer) (int64, error) {
 }
 
 // BarcodeAztec represents a ^BO command for Aztec barcodes.
+//
+// Data is what the barcode encodes. With no data it writes ^FD^FS and draws
+// nothing, and a [FieldData] added to the label after it is a field of its
+// own, which draws as text: put the data in the barcode.
 type BarcodeAztec struct {
 	Orientation     Orientation
 	Magnification   int  // 1-10, size of each module
@@ -579,8 +638,9 @@ func (b *BarcodeAztec) WithErrorCorrection(ec int) *BarcodeAztec {
 	return b
 }
 
-// ZPL returns the ZPL representation.
-func (b *BarcodeAztec) ZPL() string {
+// command returns the barcode's command and its parameters: what it writes
+// before its field data.
+func (b *BarcodeAztec) command() string {
 	ecic := 'N'
 	if b.ECICEnabled {
 		ecic = 'Y'
@@ -590,7 +650,12 @@ func (b *BarcodeAztec) ZPL() string {
 		menu = 'Y'
 	}
 	return fmt.Sprintf("^BO%s,%d,%c,%d,%c,%d,%s",
-		b.Orientation, b.Magnification, ecic, b.ErrorCorrection, menu, b.SymbolCount, b.SymbolID) + fieldDataZPL(b.Data)
+		b.Orientation, b.Magnification, ecic, b.ErrorCorrection, menu, b.SymbolCount, b.SymbolID)
+}
+
+// ZPL returns the ZPL representation.
+func (b *BarcodeAztec) ZPL() string {
+	return b.command() + fieldDataZPL(b.Data)
 }
 
 // WriteTo writes the ZPL to the writer.
@@ -799,6 +864,10 @@ const (
 
 // BarcodeMaxiCode represents a ^BD command for MaxiCode 2D barcodes.
 // MaxiCode is a fixed-size 2D barcode primarily used by UPS for package tracking.
+//
+// Data is what the barcode encodes. With no data it writes ^FD^FS and draws
+// nothing, and a [FieldData] added to the label after it is a field of its
+// own, which draws as text: put the data in the barcode.
 type BarcodeMaxiCode struct {
 	Mode         MaxiCodeMode
 	SymbolNumber int // Symbol number for structured append (1-8)
@@ -842,9 +911,15 @@ func (b *BarcodeMaxiCode) WithHexIndicator(indicator rune) *BarcodeMaxiCode {
 	return b
 }
 
+// command returns the barcode's command and its parameters: what it writes
+// before its field data.
+func (b *BarcodeMaxiCode) command() string {
+	return fmt.Sprintf("^BD%d,%d,%d", b.Mode, b.SymbolNumber, b.SymbolCount)
+}
+
 // ZPL returns the ZPL representation.
 func (b *BarcodeMaxiCode) ZPL() string {
-	return fmt.Sprintf("^BD%d,%d,%d", b.Mode, b.SymbolNumber, b.SymbolCount) + fieldDataZPL(b.Data)
+	return b.command() + fieldDataZPL(b.Data)
 }
 
 // WriteTo writes the ZPL to the writer.
@@ -858,6 +933,10 @@ func (b *BarcodeMaxiCode) WriteTo(w io.Writer) (int64, error) {
 // Start and Stop are the start and stop characters, A, B, C or D. When Data
 // starts and ends with one of them, as carriers write it, Data holds its own,
 // and the renderer does not add Start and Stop.
+//
+// With no data it writes ^FD^FS and draws nothing, and a [FieldData] added
+// to the label after it is a field of its own, which draws as text: put the
+// data in the barcode.
 type BarcodeCodabar struct {
 	Orientation         Orientation // 0 follows the field direction (^FW)
 	Height              int         // Bar height in dots; 0 uses the ^BY height
@@ -900,9 +979,9 @@ func (b *BarcodeCodabar) WithStartStop(start, stop rune) *BarcodeCodabar {
 	return b
 }
 
-// ZPL returns the ZPL representation. The check digit parameter is N, the
-// only value Zebra takes.
-func (b *BarcodeCodabar) ZPL() string {
+// command returns the barcode's command and its parameters: what it writes
+// before its field data.
+func (b *BarcodeCodabar) command() string {
 	printInterp := 'Y'
 	if !b.PrintInterpretation {
 		printInterp = 'N'
@@ -912,7 +991,13 @@ func (b *BarcodeCodabar) ZPL() string {
 		interpAbove = 'Y'
 	}
 	return fmt.Sprintf("^BK%s,N,%d,%c,%c,%c,%c",
-		b.Orientation, b.Height, printInterp, interpAbove, b.Start, b.Stop) + fieldDataZPL(b.Data)
+		b.Orientation, b.Height, printInterp, interpAbove, b.Start, b.Stop)
+}
+
+// ZPL returns the ZPL representation. The check digit parameter is N, the
+// only value Zebra takes.
+func (b *BarcodeCodabar) ZPL() string {
+	return b.command() + fieldDataZPL(b.Data)
 }
 
 // WriteTo writes the ZPL to the writer.

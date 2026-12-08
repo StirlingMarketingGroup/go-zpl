@@ -48,8 +48,9 @@
 // generate something else, [Label.ZPL] writes what the commands generate,
 // the edit methods return an error, and [Label.Fields] returns nil. What the
 // commands generate holds the commands the parser reads, and each field
-// command it does not read, such as ^B3 or ^FN, as a [RawCommand]. Another
-// command it does not read, such as ^MD, is gone.
+// command it makes no command of its own from, such as ^B3, ^FN or a ^BQ with
+// no ^FD, as a [RawCommand]. Another command it does not read, such as ^MD,
+// is left out.
 //
 // A [Field] says what it is and where it is. [Field.Kind] is text, a
 // graphic, a barcode, RFID data or none of them, whether or not the parser
@@ -64,9 +65,9 @@
 // it was.
 //
 // The data of a text field is bytes in the character set that the label's
-// ^CI selects. [Field.CharacterSet] is the set in force at a field, and
-// [CharacterSetEncoding] gives the encoding that turns the data into text
-// and text into data. Its encoder returns an error for a character the set
+// ^CI selects. [Field.CharacterSet] is the set in force where a field ends,
+// and [CharacterSetEncoding] gives the encoding that turns the data into
+// text and text into data. Its encoder returns an error for a character the set
 // has no byte for. The data of a barcode field is what the barcode takes:
 // the renderer does not convert it.
 //
@@ -127,10 +128,12 @@
 //
 // Each command that draws writes the ^FS that ends its field: field data, a
 // barcode, a box, a circle, a diagonal line, an ellipse, a symbol and a
-// graphic. Give each one its own [NewFieldOrigin] or [NewFieldTypeset].
+// graphic. Give each one its own [NewFieldOrigin] or [NewFieldTypeset]: a
+// field with neither prints at 0,0.
 // A [FieldGroup] is one field of several commands, written with one ^FS: use
 // one for a field whose own commands, such as a ^A or a ^FR, come after the
-// command that draws it.
+// command that draws it. A graphic ends its field where it stands, so put a
+// [GraphicField] last in its group.
 //
 // # Command-Line Tools
 //
@@ -180,6 +183,9 @@
 //
 // A [Label] is not safe for concurrent use while it is built or edited: give
 // each goroutine its own label, or guard the label with a lock. Rendering is
-// safe from several goroutines at once: a render only reads its label, and a
-// render.Renderer is safe for concurrent use once it is configured.
+// safe from several goroutines at once: a render reads its label and writes
+// each of its commands, and every command of this package can be written by
+// several goroutines at once. A command of the caller's own must be too: see
+// [Label]. A render.Renderer is safe for concurrent use once it is
+// configured.
 package zpl

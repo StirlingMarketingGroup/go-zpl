@@ -2,6 +2,8 @@ package zpl
 
 import (
 	"io"
+	"reflect"
+	"slices"
 )
 
 // Command represents a single ZPL command that can be serialized to ZPL format.
@@ -11,6 +13,36 @@ type Command interface {
 
 	// WriteTo writes the ZPL representation to the given writer.
 	WriteTo(w io.Writer) (int64, error)
+}
+
+// nilCommand reports whether cmd is no command: nil, or a nil pointer inside
+// the interface, which has no ZPL to write.
+func nilCommand(cmd Command) bool {
+	v := reflect.ValueOf(cmd)
+	return cmd == nil || v.Kind() == reflect.Pointer && v.IsNil()
+}
+
+// holdsItself reports whether cmd, a label or a field group, holds itself,
+// directly or through the labels and groups in it: writing it would never
+// end. inside are the labels and groups that cmd is in.
+func holdsItself(cmd Command, inside []Command) bool {
+	if nilCommand(cmd) {
+		return false
+	}
+	var commands []Command
+	switch v := cmd.(type) {
+	case *Label:
+		commands = v.commands
+	case *FieldGroup:
+		commands = v.Commands
+	default:
+		return false
+	}
+	if slices.Contains(inside, cmd) {
+		return true
+	}
+	inside = append(inside, cmd)
+	return slices.ContainsFunc(commands, func(c Command) bool { return holdsItself(c, inside) })
 }
 
 // Orientation represents the rotation of an element.

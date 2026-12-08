@@ -227,8 +227,8 @@ func TestRFID(t *testing.T) {
 	}
 }
 
-// EndsField says where a field ends. A command that draws ends its ZPL with
-// the ^FS that ends its field.
+// EndsField says where a field ends: at a FieldGroup and at a command that
+// draws. Each of them ends its ZPL with ^FS.
 func TestEndsField(t *testing.T) {
 	tests := []struct {
 		name string
@@ -255,9 +255,9 @@ func TestEndsField(t *testing.T) {
 		{"Interleaved 2 of 5", NewBarcodeInterleaved2of5("12", 10), true},
 		{"Codabar", NewBarcodeCodabar("1", 10), true},
 		{"Code 128 with data", NewBarcodeCode128("a", 10), true},
-		{"Code 128 with no data", NewBarcodeCode128("", 10), false},
+		{"Code 128 with no data", NewBarcodeCode128("", 10), true},
 		{"PDF417 with data", NewBarcodePDF417("a", 5), true},
-		{"PDF417 with no data", NewBarcodePDF417("", 5), false},
+		{"PDF417 with no data", NewBarcodePDF417("", 5), true},
 		{"origin", NewFieldOrigin(0, 0), false},
 		{"font", NewScalableFont(Font0, 50, 0), false},
 		{"reverse", NewFieldReverse(), false},
@@ -271,8 +271,8 @@ func TestEndsField(t *testing.T) {
 			if got := EndsField(tt.cmd); got != tt.want {
 				t.Errorf("EndsField() = %v, want %v", got, tt.want)
 			}
-			if draws(tt.cmd) && !strings.HasSuffix(tt.cmd.ZPL(), "^FS") {
-				t.Errorf("%T draws, and its ZPL %q does not end with ^FS", tt.cmd, tt.cmd.ZPL())
+			if ends := strings.HasSuffix(tt.cmd.ZPL(), "^FS"); ends != tt.want {
+				t.Errorf("%T ZPL %q ends with ^FS: %v, want %v", tt.cmd, tt.cmd.ZPL(), ends, tt.want)
 			}
 		})
 	}

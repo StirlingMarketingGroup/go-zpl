@@ -568,6 +568,44 @@ func TestFTShapesBarcodesScan(t *testing.T) {
 	}
 }
 
+// Each Code 128 of the scan fixtures field_data, field_shapes and
+// field_settings reads back with the data its printed bars read: its field's
+// last ^FD.
+func TestOnePrintPerFieldBarcodesScan(t *testing.T) {
+	tests := []struct {
+		dir  string
+		crop image.Rectangle
+		want string
+	}{
+		{"field_data", image.Rect(20, 60, 200, 120), "12345"},
+		{"field_data", image.Rect(20, 230, 160, 290), "222"},
+		{"field_shapes", image.Rect(420, 284, 600, 344), "67890"},
+		{"field_settings", image.Rect(20, 144, 200, 204), "11111"},
+		{"field_settings", image.Rect(420, 144, 600, 204), "22222"},
+		{"field_settings", image.Rect(20, 269, 200, 329), "33333"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.dir+"/"+tt.want, func(t *testing.T) {
+			zplData, err := os.ReadFile(filepath.Join("..", "testdata", "visual", tt.dir, "label.zpl"))
+			if err != nil {
+				t.Fatalf("read zpl: %v", err)
+			}
+			img := renderLabel(t, string(zplData))
+			// A reader needs white around the symbol.
+			onWhite := image.NewRGBA(tt.crop.Inset(-16))
+			draw.Draw(onWhite, onWhite.Bounds(), image.White, image.Point{}, draw.Src)
+			draw.Draw(onWhite, tt.crop, img, tt.crop.Min, draw.Src)
+			got, err := decodeCode128(onWhite)
+			if err != nil {
+				t.Fatalf("decode crop %v: %v", tt.crop, err)
+			}
+			if got != tt.want {
+				t.Errorf("read %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 // decodePDF417 reads the PDF417 symbol in an image with ZXingReader, the
 // command of zxing-cpp, and returns the data the symbol holds. It skips the
 // test when the command is not installed. In CI it fails the test instead:

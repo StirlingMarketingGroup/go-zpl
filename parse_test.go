@@ -344,6 +344,12 @@ func TestParseWithoutPrintableBlock(t *testing.T) {
 	if labels := mustParseAll(t, src); len(labels) != 0 {
 		t.Errorf("ParseAll returned %d labels, want none", len(labels))
 	}
+	// A QR code with its switches and no data prints nothing. The graphic with
+	// no dots ends its field, so ^FDMA, is a field of its own and prints MA,
+	// as text. The block prints.
+	if labels := mustParseAll(t, "^XA^FO10,10^BQN,2,3^GFA,0,0,1,^FDMA,^FS^XZ"); len(labels) != 1 {
+		t.Errorf("ParseAll returned %d labels, want the one whose ^FD prints", len(labels))
+	}
 
 	// No ^XA at all: the label has no commands and no fields, and keeps the text.
 	download := "~DGR:LOGO.GRF,1,1,FF"
@@ -391,8 +397,8 @@ func TestFieldHexStaysInForce(t *testing.T) {
 	}
 }
 
-// A barcode takes the next ^FD of its field. A command on the way takes
-// effect before the barcode, as it does in the twin.
+// A barcode takes its field's last ^FD. A command written before the
+// barcode stays before it, as it does in the twin.
 func TestBarcodeFieldDataAfterOtherCommands(t *testing.T) {
 	tests := []struct {
 		name string
@@ -448,14 +454,29 @@ func TestBarcodeFieldDataAfterOtherCommands(t *testing.T) {
 		})
 	}
 
-	// A graphic or another barcode ends the search, and the first barcode has
-	// no data of its own. After a graphic the ^FD is left in the field; after
-	// another barcode, that one takes it, and the first one still waits for
-	// data where the field ends, so a FieldGroup ends the first barcode with
-	// the field.
+	// A ^GF ends its field, so the barcode command prints nothing and the ^FD
+	// after the graphic is a text field with no origin.
+	for _, barcode := range []string{"^BCN,50", "^B7N,5,2", "^BQN,2,4", "^BXN,4,200", "^BON,4", "^BD4", "^BKN,N,50"} {
+		src := "^XA^FO0,0" + barcode + "^GFA,1,1,1,F0^FDMA,123^FS^XZ"
+		fields := mustParse(t, src).Fields()
+		if len(fields) != 2 || fields[0].Kind != FieldGraphic || fields[1].Kind != FieldText || fields[1].HasOrigin {
+			t.Errorf("%s: fields %#v, want a graphic and a text field with no origin", src, fields)
+		}
+	}
+
+	// The last of the field's barcodes, symbols and shapes prints. A box
+	// after a barcode prints as a line and takes no data. A ^GS prints the
+	// data as text. A ^RF keeps the data for the tag. A command kept as
+	// written makes the field one group.
 	for src, want := range map[string][]string{
-		"^XA^FO0,0^BCN,50^GB9,9,2^FD123^FS^XZ": {"FieldGroup[FieldOrigin BarcodeCode128: GraphicBox FieldData:123]"},
-		"^XA^FO0,0^BCN,50^BCN,60^FD123^FS^XZ":  {"FieldGroup[FieldOrigin BarcodeCode128: BarcodeCode128:123]"},
+		"^XA^FO0,0^BCN,50^GB9,9,2^FD123^FS^XZ":  {"FieldGroup[FieldOrigin RawCommand:^BCN,50,Y,N,N,N RawCommand:^FD123 GraphicBox]"},
+		"^XA^FO0,0^BCN,50^BCN,60^FD123^FS^XZ":   {"FieldGroup[FieldOrigin RawCommand:^BCN,50,Y,N,N,N BarcodeCode128:123]"},
+		"^XA^FO0,0^BQN,2,3^GSN,30,30^FDA^FS^XZ": {"FieldGroup[FieldOrigin RawCommand:^BQN,2,3 RawCommand:^GSN,30,30 FieldData:A]"},
+		"^XA^FO0,0^BCN,50^GSN,30,30^FDA^FS^XZ":  {"FieldGroup[FieldOrigin RawCommand:^BCN,50,Y,N,N,N RawCommand:^GSN,30,30 FieldData:A]"},
+		"^XA^FO0,0^BCN,50^RFW,H^FD4142^FS^XZ":   {"FieldGroup[FieldOrigin RawCommand:^BCN,50,Y,N,N,N RFID:W,H FieldData:4142]"},
+		"^XA^FO0,0^BQN,2,3^GB2,2,1^RFW,H^FD4142^FS^XZ": {
+			"FieldGroup[FieldOrigin RawCommand:^BQN,2,3 RFID:W,H RawCommand:^FD4142 GraphicBox]",
+		},
 	} {
 		if got := commandKinds(mustParse(t, src).Commands()); !slices.Equal(got, want) {
 			t.Errorf("%s: commands %q, want %q", src, got, want)
@@ -476,19 +497,149 @@ func TestFieldHexEndsWithItsField(t *testing.T) {
 	}
 }
 
-// A barcode whose field has an empty ^FD, or none, has empty data. The field
-// is one FieldGroup. The next field's text stays text.
+// A ^GF ends its field. The ^FD after it is a field of its own, with no origin.
+// A ^GF followed by its ^FS keeps that ^FS. A ^FH before the graphic ends with
+// the graphic, so the data after it stays as written.
+func TestGraphicFieldEndsItsField(t *testing.T) {
+	label := mustParse(t, "^XA^FO0,0^GFA,1,1,1,F0^FDx^FS^XZ")
+	fields := label.Fields()
+	if len(fields) != 2 || fields[0].Kind != FieldGraphic || fields[0].ZPL != "^FO0,0^GFA,1,1,1,F0" || fields[1].Kind != FieldText || fields[1].HasOrigin || fields[1].Data != "x" {
+		t.Fatalf("fields %#v", fields)
+	}
+
+	label = mustParse(t, "^XA^FO0,0^GFA,1,1,1,F0^FS^XZ")
+	fields = label.Fields()
+	if len(fields) != 1 || fields[0].Kind != FieldGraphic || fields[0].ZPL != "^FO0,0^GFA,1,1,1,F0^FS" {
+		t.Fatalf("fields %#v", fields)
+	}
+
+	// A ~ command is no part of a field: the ^GF before it still ends its
+	// field at a ^FD, and still waits for a ^FS.
+	label = mustParse(t, "^XA^FO0,0^GFA,1,1,1,F0~HI^FDx^FS^XZ")
+	fields = label.Fields()
+	if len(fields) != 2 || fields[0].ZPL != "^FO0,0^GFA,1,1,1,F0" || fields[1].Data != "x" {
+		t.Fatalf("fields %#v", fields)
+	}
+	label = mustParse(t, "^XA^FO0,0^GFA,1,1,1,F0~HI^FS^XZ")
+	fields = label.Fields()
+	if len(fields) != 1 || fields[0].ZPL != "^FO0,0^GFA,1,1,1,F0~HI^FS" {
+		t.Fatalf("fields %#v", fields)
+	}
+
+	// SI is a ^FS: the ^GF before it keeps it.
+	label = mustParse(t, "^XA^FO0,0^GFA,1,1,1,F0\x0f^FO0,9^FDx^FS^XZ")
+	fields = label.Fields()
+	if len(fields) != 2 || fields[0].ZPL != "^FO0,0^GFA,1,1,1,F0\x0f" || !fields[1].HasOrigin {
+		t.Fatalf("fields %#v", fields)
+	}
+
+	label = mustParse(t, "^XA^FO0,0^FH^GFA,1,1,1,F0^FD_41^FS^XZ")
+	fields = label.Fields()
+	if len(fields) != 2 || fields[1].Kind != FieldText || fields[1].Data != "_41" || fields[1].HasOrigin {
+		t.Fatalf("fields %#v", fields)
+	}
+}
+
+// A barcode whose field has an empty ^FD has no data. One whose field has no
+// ^FD is kept as its command, in a FieldGroup. The next field's text stays
+// text.
 func TestBarcodeWithEmptyFieldData(t *testing.T) {
-	for _, barcode := range []string{"^BCN,40^FD^FS", "^B7N,5,2^FD^FS", "^BCN,40^FS", "^B7N,5,2^FS", "^BCN,40\x0f"} {
-		t.Run(barcode, func(t *testing.T) {
-			label := mustParse(t, "^XA^FO0,0"+barcode+"^FO0,60^FDName^FS^XZ")
-			group := "FieldGroup[FieldOrigin BarcodeCode128:]"
-			if strings.HasPrefix(barcode, "^B7") {
-				group = "FieldGroup[FieldOrigin BarcodePDF417:]"
+	for _, tt := range []struct {
+		barcode string
+		want    []string
+	}{
+		{"^BCN,40^FD^FS", []string{"FieldOrigin", "BarcodeCode128:", "FieldOrigin", "FieldData:Name"}},
+		{"^B7N,5,2^FD^FS", []string{"FieldOrigin", "BarcodePDF417:", "FieldOrigin", "FieldData:Name"}},
+		{"^BCN,40^FS", []string{"FieldGroup[FieldOrigin RawCommand:^BCN,40,Y,N,N,N]", "FieldOrigin", "FieldData:Name"}},
+		{"^B7N,5,2^FS", []string{"FieldGroup[FieldOrigin RawCommand:^B7N,5,2,0,0,N]", "FieldOrigin", "FieldData:Name"}},
+		{"^BCN,40\x0f", []string{"FieldGroup[FieldOrigin RawCommand:^BCN,40,Y,N,N,N]", "FieldOrigin", "FieldData:Name"}},
+	} {
+		t.Run(tt.barcode, func(t *testing.T) {
+			label := mustParse(t, "^XA^FO0,0"+tt.barcode+"^FO0,60^FDName^FS^XZ")
+			if got := commandKinds(label.Commands()); !slices.Equal(got, tt.want) {
+				t.Errorf("commands %q, want %q", got, tt.want)
 			}
-			want := []string{group, "FieldOrigin", "FieldData:Name"}
-			if got := commandKinds(label.Commands()); !slices.Equal(got, want) {
-				t.Errorf("commands %q, want %q", got, want)
+		})
+	}
+}
+
+// The field's last ^FD or ^FV is its data, and a barcode takes it, empty or
+// not. A box after a barcode prints as a line and takes no data. A barcode
+// with no ^FD is kept as its command.
+func TestBarcodeFieldDataOrder(t *testing.T) {
+	tests := []struct {
+		src  string
+		want []string
+	}{
+		{
+			src:  "^XA^FO0,0^BCN,50^FR^FDx^FS^XZ",
+			want: []string{"FieldOrigin", "FieldReverse", "BarcodeCode128:x"},
+		},
+		{
+			src:  "^XA^FO0,0^BCN,50^FR^GB1,1,1^FDx^FS^XZ",
+			want: []string{"FieldGroup[FieldOrigin RawCommand:^BCN,50,Y,N,N,N FieldReverse RawCommand:^FDx GraphicBox]"},
+		},
+		{
+			src:  "^XA^FO0,0^BCN,50^FR^FD^FS^XZ",
+			want: []string{"FieldOrigin", "FieldReverse", "BarcodeCode128:"},
+		},
+		{
+			src:  "^XA^FO0,0^BCN,50^FV^FS^XZ",
+			want: []string{"FieldOrigin", "BarcodeCode128:"},
+		},
+		{
+			src:  "^XA^FO0,0^BCN,50^FH^FD^FS^XZ",
+			want: []string{"FieldOrigin", "BarcodeCode128:"},
+		},
+		{
+			src:  "^XA^FO0,0^BCN,50^FH^FR^FDa_5Eb^FS^XZ",
+			want: []string{"FieldOrigin", "FieldReverse", "BarcodeCode128:a^b"},
+		},
+		{
+			src:  "^XA^FO0,0^BCN,50^XGR:LOGO.GRF,1,1^FD123^FS^XZ",
+			want: []string{"FieldOrigin", "RawCommand:^XGR:LOGO.GRF,1,1", "BarcodeCode128:123"},
+		},
+		{
+			src:  "^XA^FO0,0^BCN,50^FD^FDx^FS^XZ",
+			want: []string{"FieldGroup[FieldOrigin RawCommand:^FD BarcodeCode128:x]"},
+		},
+		{
+			src:  "^XA^FO0,0^BQN,2,3^FR^XZ",
+			want: []string{"FieldGroup[FieldOrigin RawCommand:^BQN,2,3 FieldReverse]"},
+		},
+		{
+			src:  "^XA^FO0,0^BCN,50^FR",
+			want: []string{"FieldGroup[FieldOrigin RawCommand:^BCN,50,Y,N,N,N FieldReverse]"},
+		},
+		{
+			src:  "^XA^FO0,0^BCN,50^XZ^FDx",
+			want: []string{"FieldGroup[FieldOrigin RawCommand:^BCN,50,Y,N,N,N]"},
+		},
+		{
+			src:  "^XA^FO0,0^BCN,50^XA^FO0,0^FDx^FS^XZ",
+			want: []string{"FieldOrigin", "FieldData:x"},
+		},
+		{
+			src:  "^XA^FO0,0^BQN,2,3^FD^FS^XZ",
+			want: []string{"FieldOrigin", "BarcodeQR"},
+		},
+		{
+			src:  "^XA^FO0,0^BQN,2,3^FR^FS^XZ",
+			want: []string{"FieldGroup[FieldOrigin RawCommand:^BQN,2,3 FieldReverse]"},
+		},
+		{
+			src:  "^XA^FO0,0^BXN,3^FR^FD^FS^XZ",
+			want: []string{"FieldOrigin", "FieldReverse", "BarcodeDataMatrix"},
+		},
+		{
+			src:  "^XA^FO0,0^BQN,2,3^FDMA,^FS^XZ",
+			want: []string{"FieldOrigin", "BarcodeQR"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.src, func(t *testing.T) {
+			if got := commandKinds(mustParse(t, tt.src).Commands()); !slices.Equal(got, tt.want) {
+				t.Errorf("commands %q, want %q", got, tt.want)
 			}
 		})
 	}
@@ -658,14 +809,14 @@ func TestParseFieldsThatDrawNothing(t *testing.T) {
 			want: []string{"FieldGroup[FieldOrigin TextBlock RawCommand:^FN1]", "FieldOrigin", "FieldData:Name"},
 		},
 		{
-			name: "barcode at the end of the input has no data",
+			name: "a barcode command at the end of the input is kept as its command",
 			src:  "^XA^FO0,0^BCN,50",
-			want: []string{"FieldGroup[FieldOrigin BarcodeCode128:]"},
+			want: []string{"FieldGroup[FieldOrigin RawCommand:^BCN,50,Y,N,N,N]"},
 		},
 		{
-			name: "MaxiCode with no field data is kept as written",
+			name: "MaxiCode with no field data is kept as its command",
 			src:  "^XA^FO0,0^BD2^FS^FO0,60^FDName^FS^XZ",
-			want: []string{"FieldGroup[FieldOrigin RawCommand:^BD2]", "FieldOrigin", "FieldData:Name"},
+			want: []string{"FieldGroup[FieldOrigin RawCommand:^BD2,1,1]", "FieldOrigin", "FieldData:Name"},
 		},
 		{
 			name: "a field of a lone ^FH keeps it",
@@ -725,12 +876,12 @@ func TestParseFieldsThatDrawNothing(t *testing.T) {
 		{
 			name: "a font after the field data stays in its field",
 			src:  "^XA^FO0,0^FDa^A0N,50^FS^FO0,80^FDb^FS^XZ",
-			want: []string{"FieldGroup[FieldOrigin FieldData:a ScalableFont]", "FieldOrigin", "FieldData:b"},
+			want: []string{"FieldOrigin", "ScalableFont", "FieldData:a", "FieldOrigin", "FieldData:b"},
 		},
 		{
 			name: "SI ends a field that goes on after its data",
 			src:  "^XA^FO0,0^FDa^FR\x0f^XZ",
-			want: []string{"FieldGroup[FieldOrigin FieldData:a FieldReverse]"},
+			want: []string{"FieldOrigin", "FieldReverse", "FieldData:a"},
 		},
 		{
 			name: "a field with only an origin",
@@ -740,7 +891,7 @@ func TestParseFieldsThatDrawNothing(t *testing.T) {
 		{
 			name: "a field with no ^FS ends with its block",
 			src:  "^XA^FO0,0^FDa^A0N,50^XZ",
-			want: []string{"FieldGroup[FieldOrigin FieldData:a ScalableFont]"},
+			want: []string{"FieldOrigin", "ScalableFont", "FieldData:a"},
 		},
 		{
 			name: "a comment between fields opens no field",
@@ -753,9 +904,9 @@ func TestParseFieldsThatDrawNothing(t *testing.T) {
 			want: []string{"FieldOrigin", "FieldData:a", "FieldGroup[RawCommand:^FN1]"},
 		},
 		{
-			name: "a barcode with no data",
+			name: "a barcode command with no ^FD is kept as its command",
 			src:  "^XA^FO0,0^BCN,50^FS^XZ",
-			want: []string{"FieldGroup[FieldOrigin BarcodeCode128:]"},
+			want: []string{"FieldGroup[FieldOrigin RawCommand:^BCN,50,Y,N,N,N]"},
 		},
 		{
 			name: "a field that draws nothing after a field that draws",
@@ -773,19 +924,19 @@ func TestParseFieldsThatDrawNothing(t *testing.T) {
 			want: []string{"FieldGroup[FieldOrigin FieldReverse]", "FieldGroup[FieldOrigin RawCommand:^FN1]"},
 		},
 		{
-			name: "a barcode that still waits for its data past a graphic is one field group",
+			name: "a barcode followed by a box in a field with no field data: the box prints",
 			src:  "^XA^FO0,0^BCN,50^GB1,1,1^FS^FO0,60^FDx^FS^XZ",
-			want: []string{"FieldGroup[FieldOrigin BarcodeCode128: GraphicBox]", "FieldOrigin", "FieldData:x"},
+			want: []string{"FieldGroup[FieldOrigin RawCommand:^BCN,50,Y,N,N,N GraphicBox]", "FieldOrigin", "FieldData:x"},
 		},
 		{
-			name: "a barcode, a graphic and the barcode's data are one field group",
+			name: "a barcode, a box and data: the box prints as a line",
 			src:  "^XA^FO0,0^BCN,50^GB1,1,1^FDx^FS^XZ",
-			want: []string{"FieldGroup[FieldOrigin BarcodeCode128: GraphicBox FieldData:x]"},
+			want: []string{"FieldGroup[FieldOrigin RawCommand:^BCN,50,Y,N,N,N RawCommand:^FDx GraphicBox]"},
 		},
 		{
-			name: "two commands that draw in one field",
+			name: "a box and text in one field: the box prints",
 			src:  "^XA^FO0,0^GB10,10,1^FO20,20^FDa^FS^FO0,60^FDb^FS^XZ",
-			want: []string{"FieldGroup[FieldOrigin GraphicBox FieldOrigin FieldData:a]", "FieldOrigin", "FieldData:b"},
+			want: []string{"FieldGroup[FieldOrigin FieldOrigin RawCommand:^FDa GraphicBox]", "FieldOrigin", "FieldData:b"},
 		},
 		{
 			name: "an RFID command is a field setting",
@@ -1542,6 +1693,8 @@ func roundTripInputs() []string {
 		"^XA^GFA,1,1,1,FF^FO20,20^FDx^FS^XZ",
 		"^XA^FH^FS^FO0,0^BD2^FS^CC!!FO0,0!FN1^FS!FDa!FS!XZ",
 		"^XA^FH^CF0,30^FS^FO0,0^FDa^FH^FS^GFB,5,5,1,",
+		"^XA^FO0,0^BCN,50^XZ^FDx",
+		"^XA^FO0,0^BCN,50^XA^FO0,0^FDx^FS^XZ",
 		shapes.ZPL(),
 	}
 }

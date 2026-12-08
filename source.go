@@ -116,7 +116,7 @@ type Field struct {
 	// written: the one the field's ^FH names, or '_' when the ^FH names
 	// none. It is 0 when the field has no data, and when the data has no ^FH
 	// before it: [Label.SetFieldData] then returns an error for data that
-	// holds the caret.
+	// holds the caret, STX, ETX or SI.
 	HexIndicator byte
 	// Data is the text of the field's ^FD or ^FV command, with ^FH escapes
 	// decoded. For a QR code it includes the switches before the comma.
@@ -214,13 +214,13 @@ func (l *Label) Fields() []Field {
 //
 // When the field has a ^FH, control characters, the caret, the tilde and the
 // ^FH indicator in data are written as hex escapes, so data read from Fields
-// can be written back. When it has none, data that holds the caret is an
-// error: the caret would start a command. A tilde and a control character
-// are written as they are there, so a field that takes data from a user
-// needs a ^FH before its ^FD. The caret is ^ and the tilde is ~, unless a ^CC
-// or ^CT before the data changed them. After a ^CC that made the caret the
-// ^FH indicator or a hex digit, data whose escapes would hold the caret is an
-// error too.
+// can be written back. When it has none, data that holds the caret, STX, ETX
+// or SI is an error: each would start a command. A tilde and any other
+// control character are written as they are there, so a field that takes data
+// from a user needs a ^FH before its ^FD. The caret is ^ and the tilde is ~,
+// unless a ^CC or ^CT before the data changed them. After a ^CC that made the
+// caret the ^FH indicator or a hex digit, data whose escapes would hold the
+// caret is an error too.
 //
 // Data is the whole text of the data command, as Fields returns it. For a QR
 // code it starts with the switches and a comma: "MA,https://example.com".
@@ -238,8 +238,10 @@ func (l *Label) SetFieldData(index int, data string) error {
 	}
 
 	if field.hexIndicator == 0 {
-		if strings.IndexByte(data, field.dataCharacters.caret) >= 0 {
-			return fmt.Errorf("zpl: field %d has no ^FH, so its data cannot hold %q", index, field.dataCharacters.caret)
+		for i := 0; i < len(data); i++ {
+			if startsFormatCommand(data[i], field.dataCharacters) {
+				return fmt.Errorf("zpl: field %d has no ^FH, so its data cannot hold %q", index, data[i])
+			}
 		}
 		l.spliceSource(field.dataStart, field.dataEnd, data)
 		return nil
@@ -291,13 +293,13 @@ func (l *Label) DeleteField(index int) error {
 // NewScalableFont does not, InsertField adds it. The commands cannot
 // hold ^CC, ^CT or ^CD. Each command is written as its ZPL, as Add writes it.
 // Each ^ and ~ that starts a command then becomes the caret or the tilde in
-// force where the field goes, and each comma of a command becomes the
-// delimiter in force there. Four kinds of comma are not delimiters and stay:
-// one in field data, one in a ^FX comment, one after ^FH or ^FS, and one in
-// the data of a ^GF graphic. The commands of this package write a ^ and a ~
-// in their field data as hex escapes. Field data that, as written, holds the
-// caret or the tilde in force where the field goes is an error, and so is a
-// parameter that holds the delimiter in force there.
+// force where the field goes, an SI stays as it is, and each comma of a
+// command becomes the delimiter in force there. Four kinds of comma are
+// not delimiters and stay: one in field data, one in a ^FX comment, one after
+// ^FH or ^FS, and one in the data of a ^GF graphic. The commands of this
+// package write a ^ and a ~ in their field data as hex escapes. Field data
+// that, as written, holds the caret or the tilde in force where the field goes
+// is an error, and so is a parameter that holds the delimiter in force there.
 func (l *Label) InsertField(index int, commands ...Command) error {
 	if !l.writesSource() {
 		return errNotParsed
@@ -367,8 +369,10 @@ func (l *Label) InsertField(index int, commands ...Command) error {
 	// command's parameters, so a comma outside its parameter list stays.
 	field := []byte(text.String())
 	for _, cmd := range written {
-		field[cmd.start] = characters.caret
-		if strings.HasPrefix(cmd.code, "~") {
+		switch field[cmd.start] {
+		case '^':
+			field[cmd.start] = characters.caret
+		case '~':
 			field[cmd.start] = characters.tilde
 		}
 		params, textStart := parameterList(cmd), cmd.end-len(cmd.text)

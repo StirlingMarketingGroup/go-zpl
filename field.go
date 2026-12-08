@@ -257,14 +257,15 @@ func NewComment(text string) *Comment {
 	return &Comment{Text: text}
 }
 
-// commentPrefixToSpace writes a space for each ^ and ~ of a comment. A comment
-// has no escape for them: a printer ends it there and reads a command.
-var commentPrefixToSpace = strings.NewReplacer("^", " ", "~", " ")
+// commandStartToSpace writes a space for each byte of a comment that starts a
+// command: ^, ~, STX, ETX and SI. A comment has no escape for them, and each
+// would end it.
+var commandStartToSpace = strings.NewReplacer("^", " ", "~", " ", "\x02", " ", "\x03", " ", "\x0f", " ")
 
 // ZPL returns the ZPL representation. It writes a space in place of each ^
-// and ~ in Text.
+// and ~ in Text, and of each STX, ETX and SI.
 func (c *Comment) ZPL() string {
-	return "^FX " + commentPrefixToSpace.Replace(c.Text)
+	return "^FX " + commandStartToSpace.Replace(c.Text)
 }
 
 // WriteTo writes the ZPL to the writer.

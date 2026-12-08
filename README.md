@@ -313,7 +313,7 @@ The renderer does not draw every command below yet. The known gaps:
 - `^POI` does not turn the image: the label is drawn the right way up.
 
 ### Label Control
-- `^XA` / `^XZ` - Start/end format
+- `^XA` / `^XZ` - Start/end format (STX and ETX, hex 02 and 03, read as them when parsing)
 - `^CC` / `~CC`, `^CT` / `~CT` - Change the caret and the tilde, the characters a command starts with (read when parsing; a built label always writes `^` and `~`)
 - `^CD` / `~CD` - Change the delimiter, the character that separates a command's parameters (read when parsing; a built label always writes `,`)
 - `^PW` - Print width
@@ -330,7 +330,7 @@ The renderer does not draw every command below yet. The known gaps:
 - `^TB` - Text block (wraps to a width and height in dots)
 - `^FO` - Field origin
 - `^FT` - Field typeset
-- `^FD` / `^FS` - Field data / separator
+- `^FD` / `^FS` - Field data / separator (SI, hex 0F, reads as `^FS` when parsing)
 - `^FH` - Hex escapes in field data (read when parsing; a built label writes them for a `^`, a `~` and a control character in its data)
 - `^FV` - Variable field data (read when parsing)
 - `^FR` - Field reverse

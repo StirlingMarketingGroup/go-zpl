@@ -19,9 +19,17 @@ import (
 // after the switches of a QR code and a comma in the data of a ^GF graphic.
 // Text generated from a label's commands is always written with ^, ~ and
 // commas, and field data that holds a ^ or a ~ is written as ^FH hex escapes.
-// A parameter has no escape: one that holds a comma, a ^ or a ~, such as the
-// ID of a ^BO, is written as it is and reads back as something else (issue
-// 100).
+// A parameter has no escape: one that holds a comma, a ^, a ~, an STX, an ETX
+// or an SI, such as the ID of a ^BO, is written as it is and reads back as
+// something else (issue 100).
+//
+// Zebra's guide gives ^XA, ^XZ and ^FS a form of one control character each:
+// STX (hex 02), ETX (hex 03) and SI (hex 0F). Parse reads each as its command
+// wherever a command can start. Field data and a comment end at them. Two
+// places hold them as bytes: the counted data of a binary or compressed ^GF
+// graphic, and the character that a ^CC, ^CT or ^CD names. ^CC, ^CT and ^CD
+// do not change them: after a ^CC that names SI, SI still reads as ^FS. A
+// parsed label writes them back as they were.
 //
 // A parsed label writes its source back: ZPL returns the text the label was
 // parsed from, and SetFieldData, DeleteField and InsertField change that
@@ -100,9 +108,9 @@ var defaultCharacters = commandCharacters{caret: '^', tilde: '~', delimiter: ','
 
 // sourceCommand is one command as written in the source.
 type sourceCommand struct {
-	start int    // offset of the prefix character
-	end   int    // offset of the next command's prefix, or len(input)
-	code  string // the command in upper case without its caret: "FO", "A0", "A@"; a control command starts with ~, whatever tilde is in force: "~JA"
+	start int    // offset of the prefix character, or of the one-byte command
+	end   int    // offset where the next command starts, or len(input)
+	code  string // the command in upper case without its caret: "FO", "A0", "A@"; a control command starts with ~, whatever tilde is in force: "~JA". STX, ETX and SI read as "XA", "XZ" and "FS"
 	text  string // what follows the code, up to end
 
 	characters   commandCharacters // the characters the command was read with; a ^CC, ^CT or ^CD changes them for the next command
@@ -110,33 +118,35 @@ type sourceCommand struct {
 }
 
 // splitSourceCommands splits ZPL into its commands. Every byte from the first
-// prefix character on belongs to exactly one command, and each command
-// records what it was read with: the characters, and for field data the ^FH
-// indicator. characters are the ones in force where input starts. The ones in
-// force where it ends are returned with the commands.
+// command on belongs to exactly one command, and each command records what it
+// was read with: the characters, and for field data the ^FH indicator.
+// characters are the ones in force where input starts. The ones in force where
+// it ends are returned with the commands.
 func splitSourceCommands(input string, characters commandCharacters) ([]sourceCommand, commandCharacters) {
 	var commands []sourceCommand
 	var hexIndicator byte
-	for start := nextPrefix(input, 0, characters); start < len(input); {
-		// A code is up to two letters or digits.
-		textStart := start + 1
-		for textStart < start+3 && textStart < len(input) {
-			ch := input[textStart]
-			isLetterOrDigit := (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')
-			if !isLetterOrDigit {
-				break
+	for start := nextCommandStart(input, 0, characters); start < len(input); {
+		code, textStart := oneByteCode(input[start]), start+1
+		if code == "" {
+			// A code is up to two letters or digits.
+			for textStart < start+3 && textStart < len(input) {
+				ch := input[textStart]
+				isLetterOrDigit := (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')
+				if !isLetterOrDigit {
+					break
+				}
+				textStart++
 			}
-			textStart++
-		}
-		code := strings.ToUpper(input[start+1 : textStart])
-		// A ^A@ names a font file, and is a command of its own: its @ is part
-		// of the code, whatever the delimiter is. An @ that is a prefix starts
-		// the next command.
-		if code == "A" && textStart < len(input) && input[textStart] == '@' && characters.caret != '@' && characters.tilde != '@' {
-			code, textStart = "A@", textStart+1
-		}
-		if input[start] != characters.caret {
-			code = "~" + code
+			code = strings.ToUpper(input[start+1 : textStart])
+			// A ^A@ names a font file, and is a command of its own: its @ is part
+			// of the code, whatever the delimiter is. An @ that is a prefix starts
+			// the next command.
+			if code == "A" && textStart < len(input) && input[textStart] == '@' && characters.caret != '@' && characters.tilde != '@' {
+				code, textStart = "A@", textStart+1
+			}
+			if input[start] != characters.caret {
+				code = "~" + code
+			}
 		}
 		cmd := sourceCommand{start: start, code: code, characters: characters}
 
@@ -158,26 +168,29 @@ func splitSourceCommands(input string, characters commandCharacters) ([]sourceCo
 				}
 				at++
 			}
-			cmd.end = nextPrefix(input, at, characters)
+			cmd.end = nextCommandStart(input, at, characters)
 		case "FD", "FV":
-			// Field data runs to the next caret: a tilde in it is data.
+			// Field data runs to the next format command: a tilde in it is data.
 			cmd.end = len(input)
-			if i := strings.IndexByte(input[textStart:], characters.caret); i >= 0 {
-				cmd.end = textStart + i
+			for i := textStart; i < len(input); i++ {
+				if startsFormatCommand(input[i], characters) {
+					cmd.end = i
+					break
+				}
 			}
 		case "BX":
 			// ^BX takes an escape character as its seventh parameter, and ~
 			// is the default one. Written after the sixth delimiter, the tilde
 			// in force is that parameter and starts no command. A line break
 			// on the way is no part of a parameter.
-			cmd.end = nextPrefix(input, textStart, characters)
+			cmd.end = nextCommandStart(input, textStart, characters)
 			delimiter := string([]byte{characters.delimiter})
-			if params := lineBreaks.Replace(input[textStart:cmd.end]); cmd.end < len(input) && input[cmd.end] != characters.caret && strings.HasSuffix(params, delimiter) && strings.Count(params, delimiter) == 6 {
-				cmd.end = nextPrefix(input, cmd.end+1, characters)
+			if params := lineBreaks.Replace(input[textStart:cmd.end]); cmd.end < len(input) && !startsFormatCommand(input[cmd.end], characters) && strings.HasSuffix(params, delimiter) && strings.Count(params, delimiter) == 6 {
+				cmd.end = nextCommandStart(input, cmd.end+1, characters)
 			}
 		case "GF":
-			// Binary data, compressed or not, can contain the prefixes, so it
-			// ends by its byte count.
+			// Binary data, compressed or not, can hold any byte that starts a
+			// command, so it ends by its byte count.
 			dataEnd := textStart
 			if header, dataAt := readGraphicFieldHeader(input[textStart:], characters); (header.format == GraphicFieldBinary || header.format == GraphicFieldCompressed) && header.dataBytes > 0 {
 				dataEnd = len(input)
@@ -185,9 +198,9 @@ func splitSourceCommands(input string, characters commandCharacters) ([]sourceCo
 					dataEnd = dataStart + header.dataBytes
 				}
 			}
-			cmd.end = nextPrefix(input, dataEnd, characters)
+			cmd.end = nextCommandStart(input, dataEnd, characters)
 		default:
-			cmd.end = nextPrefix(input, textStart, characters)
+			cmd.end = nextCommandStart(input, textStart, characters)
 		}
 
 		cmd.text = input[textStart:cmd.end]
@@ -208,11 +221,34 @@ func splitSourceCommands(input string, characters commandCharacters) ([]sourceCo
 	return commands, characters
 }
 
-// nextPrefix returns the offset of the first caret or tilde at or after from,
-// or len(input) when there is none.
-func nextPrefix(input string, from int, characters commandCharacters) int {
+// oneByteCode returns the code of the command that b is on its own, or ""
+// when b is none. Zebra's guide gives three commands a form of one control
+// character: STX (hex 02) is ^XA, ETX (hex 03) is ^XZ and SI (hex 0F) is ^FS.
+// They are no prefix, so ^CC, ^CT and ^CD do not change them.
+func oneByteCode(b byte) string {
+	switch b {
+	case 0x02:
+		return "XA"
+	case 0x03:
+		return "XZ"
+	case 0x0f:
+		return "FS"
+	}
+	return ""
+}
+
+// startsFormatCommand reports whether a format command starts at b, where a
+// command can start: b is the caret, or a one-byte command.
+func startsFormatCommand(b byte, characters commandCharacters) bool {
+	return b == characters.caret || oneByteCode(b) != ""
+}
+
+// nextCommandStart returns the offset of the first byte at or after from that
+// starts a command: the caret, the tilde or a one-byte command. It returns
+// len(input) when there is none.
+func nextCommandStart(input string, from int, characters commandCharacters) int {
 	for i := from; i < len(input); i++ {
-		if input[i] == characters.caret || input[i] == characters.tilde {
+		if startsFormatCommand(input[i], characters) || input[i] == characters.tilde {
 			return i
 		}
 	}
@@ -229,10 +265,10 @@ type graphicFieldHeader struct {
 
 // readGraphicFieldHeader reads the header from text, what follows "^GF". It
 // also returns where the data starts in text. characters are the ones the
-// command was read with. The header ends at the first prefix, as the
-// parameters of every command do: only the data can hold one.
+// command was read with. The header ends where the next command starts, as
+// the parameters of every command do: only the data can hold such a byte.
 func readGraphicFieldHeader(text string, characters commandCharacters) (header graphicFieldHeader, dataAt int) {
-	head := text[:nextPrefix(text, 0, characters)]
+	head := text[:nextCommandStart(text, 0, characters)]
 	header.format = GraphicFieldASCII
 	i := 0
 	if i < len(head) && head[i] != characters.delimiter {
@@ -260,7 +296,9 @@ func readGraphicFieldHeader(text string, characters commandCharacters) (header g
 
 	// USPS Ship writes a line break between the header and binary data. The
 	// break is not data: counted, the data would end short of the next command.
-	// The count is compared with what is left so that a huge one cannot wrap.
+	// That command is the ^FS USPS Ship writes, so only the caret counts: STX,
+	// ETX and SI are bytes a bitmap ends with too. The count is compared with
+	// what is left so that a huge one cannot wrap.
 	if header.format == GraphicFieldBinary && header.dataBytes > 0 {
 		for header.dataBytes < len(text)-i && (text[i] == '\r' || text[i] == '\n') && text[i+header.dataBytes] != characters.caret {
 			i++

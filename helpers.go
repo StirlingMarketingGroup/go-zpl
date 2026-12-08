@@ -82,14 +82,15 @@ func (l *Label) Code39(x, y int, data string, height int) *Label {
 		Add(NewBarcodeCode39(data, height))
 }
 
-// QRCode adds a QR code at the specified position.
+// QRCode adds a QR code at the specified position. The magnification is the
+// size of one module in dots, from 1 to 10, or 0 for the printer's own.
 func (l *Label) QRCode(x, y int, data string, magnification int) *Label {
 	return l.Add(NewFieldOrigin(x, y)).
 		Add(NewBarcodeQR(data, magnification))
 }
 
 // QRCodeAt adds a QR code at x and y, given in unit. The magnification is
-// the size of one module in dots.
+// the size of one module in dots, from 1 to 10, or 0 for the printer's own.
 func (l *Label) QRCodeAt(x, y float64, unit Unit, data string, magnification int) *Label {
 	return l.QRCode(ToDots(x, unit, l.dpi), ToDots(y, unit, l.dpi), data, magnification)
 }

@@ -100,6 +100,20 @@ var visualTestCases = []visualTestCase{
 		HeightDots: 1218,
 		DPI:        zpl.DPI203,
 	},
+	{
+		Name:       "QR Code Switches",
+		Dir:        "qr_switches",
+		WidthDots:  812,
+		HeightDots: 1218,
+		DPI:        zpl.DPI203,
+	},
+	{
+		Name:       "QR Code Magnification and Character Modes",
+		Dir:        "qr_switches_2",
+		WidthDots:  812,
+		HeightDots: 1218,
+		DPI:        zpl.DPI203,
+	},
 	// README.md shows this label's baseline.png.
 	{
 		Name:       "UPS Import Control",

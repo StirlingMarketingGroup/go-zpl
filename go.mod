@@ -6,9 +6,9 @@ require (
 	github.com/boombuler/barcode v1.1.0
 	github.com/fogleman/gg v1.3.0
 	github.com/makiuchi-d/gozxing v0.1.2-0.20250720151325-95e256b768ac
-	github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e
 	golang.org/x/image v0.41.0
 	golang.org/x/text v0.37.0
+	rsc.io/qr v0.2.0
 )
 
 require (

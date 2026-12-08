@@ -53,6 +53,24 @@ A test label of shapes at a field origin and at a typeset point. Every number on
 - `^FO` and `^FT` with z 1 - A box, a circle, a diagonal, an ellipse, a graphic and a Code 128, right justified
 - `^FW` - A box and a graphic at `^FT` under `^FWR`, which does not turn a shape
 
+### visual/qr_switches/label.zpl
+
+A test label of ten QR codes, one for each way to write a QR code's field data: automatic and manual input, each character mode, mixed mode with manual and with automatic input, two parts with no mixed mode, a byte part that holds commas, and field data with no switches. Every value on it is made up. A caption above each code gives its row number and field data.
+
+`scan.png` is the label printed on a UPS ZP230d at 203 dpi, scanned at 600 dpi and scaled to 203 dpi. The stock's notice runs upside down along its top edge, over the captions of rows 1 and 2. A test reads each code in the scan and checks that the renderer draws the same data at the same error correction level. The scan shows that a Zebra splits automatic input into the segments that take the fewest bits, and that it takes the first three characters of the field data as switches whatever they are: row 7, `^FDAC-42`, prints `42`.
+
+**Features demonstrated:**
+- `^BQ` - QR code switches: mixed mode (`D`), error correction (`H`, `Q`, `M`, `L`), data input (`A`, `M`), and the character modes `N`, `A`, `Bxxxx` and `K`
+
+### visual/qr_switches_2/label.zpl
+
+A test label of five QR codes: one with no magnification, one at magnification 12, and three whose manual input holds data that its character mode cannot hold. Every value on it is made up.
+
+`scan.png` is the label printed and scanned as `qr_switches` is. It shows that a Zebra prints a QR code with no magnification at 2 dots a module at 203 dpi, and one at magnification 12 at 10 dots. It reads a small letter in an alphanumeric part as its capital (`MM,Aabc` prints `ABC`), and each byte of a numeric part as its value less `0` (`MM,N12AB` prints `1372`).
+
+**Features demonstrated:**
+- `^BQ` - Magnification left out and above 10, and manual input outside its character mode
+
 ## Adding New Test Data
 
 When adding new ZPL samples:

@@ -3,6 +3,7 @@ package zpl
 import (
 	"fmt"
 	"io"
+	"strconv"
 )
 
 // BarcodeDefault represents a ^BY command for barcode field defaults.
@@ -217,25 +218,131 @@ const (
 	QRCodeECLow      QRCodeErrorCorrection = 'L' // ~7% recovery
 )
 
+// QRMixedMode is the mixed mode switch (D) of a QR code's field data: the
+// symbol holds one part of a message that is split over several symbols.
+// The QR standard calls this structured append. The switch gives Code and
+// Divisions two digits each, so the ZPL method writes a value below 0 as 00
+// and one above 99 as 99: both are still out of range, and the renderer draws
+// nothing for a Code or Divisions out of its range.
+type QRMixedMode struct {
+	Code      int  // this symbol's number, from 1 to Divisions
+	Divisions int  // how many symbols hold the message, from 2 to 16
+	Parity    byte // every byte of the whole message, XORed together
+}
+
 // BarcodeQR represents a ^BQ command for QR codes.
 type BarcodeQR struct {
 	// The renderer does not turn a QR code: Zebra's guide gives ^BQ only normal.
-	Orientation         Orientation
-	Model               QRCodeModel
-	MagnificationFactor int // 1-10: the size of one module in dots
+	Orientation Orientation
+	Model       QRCodeModel
+	// MagnificationFactor is the size of one module in dots, from 1 to 10.
+	// Zebra's guide allows up to 100; the UPS ZP230d we printed on prints a
+	// larger one at 10, and the renderer does the same. At 0 or less the
+	// printer picks: 2 dots at 203 dpi, 3 at 300 and 6 at 600.
+	MagnificationFactor int
 	ErrorCorrection     QRCodeErrorCorrection
 	MaskValue           int // 0-7, default 7; neither the ZPL method nor the renderer uses it
 	Data                string
 	// ManualInput is the data input switch that the ZPL method writes before
 	// Data: M, manual input, when it is true, and A, automatic input, when it
-	// is false. With manual input, Data starts with its character mode: N, A,
-	// K, or B and four digits. The renderer does not read ManualInput: it
-	// draws Data as it is (issue 80).
+	// is false. With manual input, Data is one or more parts separated by
+	// commas, each starting with its character mode: N, A, K, or B and four
+	// digits. A B part holds exactly that many bytes, commas included:
+	// N0123456789,A12AABB,B0006qrcode. A Zebra reads a small letter in an A
+	// part as its capital, and each byte of an N part as its value less '0'.
+	// The renderer draws nothing for a part with no character mode, an
+	// unknown one or no data, for a byte count that is not four digits or is
+	// larger than the bytes left, for a byte part that is not followed by a
+	// comma or the end, for an A part with a character outside its 45, or
+	// for a K part with a byte pair outside the QR standard's Kanji ranges.
 	ManualInput bool
+	// MixedMode is the mixed mode switch (D) that the ZPL method writes
+	// first, before the error correction level. It is nil when the field
+	// has none.
+	MixedMode *QRMixedMode
+	// RawSwitches is the error correction level, the data input and the
+	// comma as the field data wrote them, when the ZPL method would write
+	// them otherwise: AC- in ^FDAC-42. A Zebra takes the first three
+	// characters as these switches whatever they are, and prints ^FDAC-42
+	// as 42. The ZPL method writes RawSwitches only while the field data
+	// they make reads back as this barcode, as url.URL writes its RawPath
+	// only while it decodes to Path. Otherwise it writes the level, A or M,
+	// and a comma, with M for a level that is none of the four.
+	RawSwitches string
+}
+
+// readQRFieldData splits a QR code's field data as a Zebra reads it: any
+// mixed mode switch, the three switch characters, and the data. The mixed
+// mode switch is D, this symbol's number, how many symbols hold the message,
+// the parity byte in hex and a comma, as in D03048F,. The next three
+// characters are the error correction level, the data input and a comma,
+// whatever they are.
+func readQRFieldData(fieldData string) (mixedMode *QRMixedMode, switches, data string) {
+	if len(fieldData) >= 8 && fieldData[0] == 'D' && fieldData[7] == ',' {
+		code, codeErr := strconv.ParseUint(fieldData[1:3], 10, 8)
+		divisions, divisionsErr := strconv.ParseUint(fieldData[3:5], 10, 8)
+		parity, parityErr := strconv.ParseUint(fieldData[5:7], 16, 8)
+		if codeErr == nil && divisionsErr == nil && parityErr == nil {
+			mixedMode = &QRMixedMode{Code: int(code), Divisions: int(divisions), Parity: byte(parity)}
+			fieldData = fieldData[8:]
+		}
+	}
+	switches = fieldData[:min(len(fieldData), 3)]
+	return mixedMode, switches, fieldData[len(switches):]
+}
+
+// normalized returns the level a QR code is drawn at: the level itself, or M
+// for a level that is none of the four.
+func (ec QRCodeErrorCorrection) normalized() QRCodeErrorCorrection {
+	switch ec {
+	case QRCodeECHigh, QRCodeECQuartile, QRCodeECMedium, QRCodeECLow:
+		return ec
+	}
+	return QRCodeECMedium
+}
+
+// readQRSwitches reads the error correction level and the data input from a
+// QR code's switch characters: a letter that is no level is level M, and one
+// that is not M is automatic input.
+func readQRSwitches(switches string) (level QRCodeErrorCorrection, manualInput bool) {
+	if switches != "" {
+		level = QRCodeErrorCorrection(switches[0])
+	}
+	return level.normalized(), len(switches) >= 2 && switches[1] == 'M'
+}
+
+// standardSwitches returns the error correction level, the data input and
+// the comma as Zebra's guide writes them. A level that is none of the four
+// is written as M, which is how it is read.
+func (b *BarcodeQR) standardSwitches() string {
+	dataInput := 'A'
+	if b.ManualInput {
+		dataInput = 'M'
+	}
+	return fmt.Sprintf("%c%c,", b.ErrorCorrection.normalized(), dataInput)
+}
+
+// fieldData returns the field data that the ZPL method writes: any mixed
+// mode switch, the switches and Data.
+func (b *BarcodeQR) fieldData() string {
+	var mixedMode string
+	if m := b.MixedMode; m != nil {
+		mixedMode = fmt.Sprintf("D%02d%02d%02X,", min(max(m.Code, 0), 99), min(max(m.Divisions, 0), 99), m.Parity)
+	}
+	if b.RawSwitches != "" {
+		raw := mixedMode + b.RawSwitches + b.Data
+		_, switches, data := readQRFieldData(raw)
+		level, manualInput := readQRSwitches(switches)
+		if switches == b.RawSwitches && data == b.Data && level == b.ErrorCorrection && manualInput == b.ManualInput {
+			return raw
+		}
+	}
+	return mixedMode + b.standardSwitches() + b.Data
 }
 
 // NewBarcodeQR creates a model 2 QR code with medium error correction.
-// Magnification is the size of one module in dots, from 1 to 10.
+// Magnification is the size of one module in dots, from 1 to 10, or 0 for
+// the printer's own.
 func NewBarcodeQR(data string, magnification int) *BarcodeQR {
 	return &BarcodeQR{
 		Orientation:         OrientationNormal,
@@ -267,14 +374,13 @@ func (b *BarcodeQR) WithErrorCorrection(ec QRCodeErrorCorrection) *BarcodeQR {
 
 // ZPL returns the ZPL representation.
 func (b *BarcodeQR) ZPL() string {
-	dataInput := 'A'
-	if b.ManualInput {
-		dataInput = 'M'
+	// ^BQo,m,s - o=orientation, m=model, s=magnification, left out at 0
+	out := fmt.Sprintf("^BQ%s,%d", b.Orientation, b.Model)
+	if b.MagnificationFactor != 0 {
+		out += fmt.Sprintf(",%d", b.MagnificationFactor)
 	}
-	// ^BQo,m,s - o=orientation, m=model, s=magnification
-	// ^FD error correction, data input, a comma, data
-	return fmt.Sprintf("^BQ%s,%d,%d",
-		b.Orientation, b.Model, b.MagnificationFactor) + fieldDataZPL(fmt.Sprintf("%c%c,%s", b.ErrorCorrection, dataInput, b.Data))
+	// ^FD mixed mode, error correction, data input, a comma, data
+	return out + fieldDataZPL(b.fieldData())
 }
 
 // WriteTo writes the ZPL to the writer.

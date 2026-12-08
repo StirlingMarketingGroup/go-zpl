@@ -1540,6 +1540,39 @@ func (c rawCommand) WriteTo(w io.Writer) (int64, error) {
 	return int64(n), err
 }
 
+// InsertField writes a FieldGroup as one field, its commands and then one
+// ^FS. A command of the caller's own is written whole: here its last three
+// bytes are graphic data.
+func TestInsertFieldWritesAFieldGroup(t *testing.T) {
+	tests := []struct {
+		name string
+		cmds []Command
+		want string
+	}{
+		{
+			name: "a font after the field data",
+			cmds: []Command{NewFieldGroup(NewFieldOrigin(1, 2), NewFieldData("x"), NewScalableFont(Font0, 50, 0))},
+			want: "^FO1,2^FDx^A0N,50,0^FS",
+		},
+		{
+			name: "a command of the caller's own",
+			cmds: []Command{NewFieldGroup(rawCommand("^FO1,2^GFB,3,3,3,^FS"), NewFieldReverse())},
+			want: "^FO1,2^GFB,3,3,3,^FS^FR^FS",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			label := mustParse(t, "^XA^FO0,0^FDA^FS^XZ")
+			if err := label.InsertField(1, tt.cmds...); err != nil {
+				t.Fatal(err)
+			}
+			if fields := label.Fields(); len(fields) != 2 || fields[1].ZPL != tt.want {
+				t.Fatalf("label %q, want its second field to be %q", label.ZPL(), tt.want)
+			}
+		})
+	}
+}
+
 func TestInsertFieldRefused(t *testing.T) {
 	src := "^XA^FO0,0^FDA^FS^XZ"
 	open := "^XA^FO0,0^FDopen^XZ"

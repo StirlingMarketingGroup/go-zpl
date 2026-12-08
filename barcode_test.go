@@ -1,6 +1,7 @@
 package zpl
 
 import (
+	"bytes"
 	"strings"
 	"testing"
 )
@@ -33,6 +34,31 @@ func TestBarcodeCode128WithOptions(t *testing.T) {
 	}
 	if !strings.Contains(zpl, ",N,N,") {
 		t.Error("should have interpretation disabled")
+	}
+}
+
+func TestBarcodeCodabar(t *testing.T) {
+	tests := []struct {
+		name string
+		bc   *BarcodeCodabar
+		want string
+	}{
+		{"defaults", NewBarcodeCodabar("123456", 50), "^BKN,N,50,Y,N,A,A^FD123456^FS"},
+		{"line above", NewBarcodeCodabar("123456", 50).WithInterpretation(true, true), "^BKN,N,50,Y,Y,A,A^FD123456^FS"},
+		{"no line, turned, start B and stop D", NewBarcodeCodabar("123456", 50).WithInterpretation(false, false).WithStartStop('B', 'D').WithOrientation(OrientationRotated90), "^BKR,N,50,N,N,B,D^FD123456^FS"},
+		{"no orientation", NewBarcodeCodabar("123456", 50).WithOrientation(0), "^BK,N,50,Y,N,A,A^FD123456^FS"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.bc.ZPL(); got != tt.want {
+				t.Errorf("ZPL() = %q, want %q", got, tt.want)
+			}
+			var buf bytes.Buffer
+			n, err := tt.bc.WriteTo(&buf)
+			if err != nil || n != int64(len(tt.want)) || buf.String() != tt.want {
+				t.Errorf("WriteTo wrote %q, n %d, err %v", buf.String(), n, err)
+			}
+		})
 	}
 }
 

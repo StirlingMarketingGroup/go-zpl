@@ -1,6 +1,7 @@
 package zpl
 
 import (
+	"bytes"
 	"strings"
 	"testing"
 )
@@ -159,6 +160,107 @@ func TestComment(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := NewComment(tt.text).ZPL(); got != tt.want {
 				t.Errorf("ZPL() = %s, want %s", got, tt.want)
+			}
+		})
+	}
+}
+
+// A FieldGroup writes its commands as one field. A group inside it is a field
+// of its own, a nil command is left out, and the group copies its commands.
+func TestFieldGroup(t *testing.T) {
+	group := NewFieldGroup(NewFieldOrigin(0, 0), nil, NewFieldData("a"), NewFieldReverse())
+	const want = "^FO0,0^FDa^FR^FS"
+	if got := group.ZPL(); got != want {
+		t.Errorf("ZPL() = %q, want %q", got, want)
+	}
+	nested := NewFieldGroup(NewFieldGroup(NewFieldData("a")), NewFieldReverse())
+	if got := nested.ZPL(); got != "^FDa^FS^FR^FS" {
+		t.Errorf("nested ZPL() = %q, want ^FDa^FS^FR^FS", got)
+	}
+	// The group keeps its own copy of the commands.
+	cmds := []Command{NewFieldData("a")}
+	kept := NewFieldGroup(cmds...)
+	cmds[0] = NewFieldData("b")
+	if got := kept.ZPL(); got != "^FDa^FS" {
+		t.Errorf("ZPL() = %q after the caller's slice changed, want ^FDa^FS", got)
+	}
+	var buf bytes.Buffer
+	n, err := group.WriteTo(&buf)
+	if err != nil || n != int64(len(want)) || buf.String() != want {
+		t.Errorf("WriteTo wrote %q, n %d, err %v, want %q, %d, nil", buf.String(), n, err, want, len(want))
+	}
+}
+
+func TestRawCommand(t *testing.T) {
+	cmd := NewRawCommand("^FN1")
+	if got := cmd.ZPL(); got != "^FN1" {
+		t.Errorf("ZPL() = %q, want ^FN1", got)
+	}
+	var buf bytes.Buffer
+	n, err := cmd.WriteTo(&buf)
+	if err != nil || n != 4 || buf.String() != "^FN1" {
+		t.Errorf("WriteTo wrote %q, n %d, err %v, want ^FN1, 4, nil", buf.String(), n, err)
+	}
+}
+
+func TestRFID(t *testing.T) {
+	cmd := NewRFID("W,H")
+	if got := cmd.ZPL(); got != "^RFW,H" {
+		t.Errorf("ZPL() = %q, want ^RFW,H", got)
+	}
+	var buf bytes.Buffer
+	n, err := cmd.WriteTo(&buf)
+	if err != nil || n != 6 || buf.String() != "^RFW,H" {
+		t.Errorf("WriteTo wrote %q, n %d, err %v, want ^RFW,H, 6, nil", buf.String(), n, err)
+	}
+}
+
+// EndsField says where a field ends. A command that draws ends its ZPL with
+// the ^FS that ends its field.
+func TestEndsField(t *testing.T) {
+	tests := []struct {
+		name string
+		cmd  Command
+		want bool
+	}{
+		{"field group", NewFieldGroup(NewFieldOrigin(0, 0)), true},
+		{"RFID", NewRFID("W,H"), false},
+		{"raw command", NewRawCommand("^FN1"), false},
+		{"field data", NewFieldData("a"), true},
+		{"box", NewGraphicBox(1, 1, 1), true},
+		{"circle", NewGraphicCircle(1, 1), true},
+		{"diagonal line", NewGraphicDiagonalLine(1, 1, 1), true},
+		{"ellipse", NewGraphicEllipse(1, 1, 1), true},
+		{"graphic", NewGraphicFieldASCII(1, "FF"), true},
+		{"symbol", NewGraphicSymbol('A', 1, 1), true},
+		{"QR", NewBarcodeQR("a", 2), true},
+		{"DataMatrix", NewBarcodeDataMatrix("a", 2), true},
+		{"Aztec", NewBarcodeAztec("a", 2), true},
+		{"MaxiCode", NewBarcodeMaxiCode("a", 2), true},
+		{"Code 39", NewBarcodeCode39("a", 10), true},
+		{"EAN-13", NewBarcodeEAN13("123456789012", 10), true},
+		{"UPC-A", NewBarcodeUPCA("12345678901", 10), true},
+		{"Interleaved 2 of 5", NewBarcodeInterleaved2of5("12", 10), true},
+		{"Codabar", NewBarcodeCodabar("1", 10), true},
+		{"Code 128 with data", NewBarcodeCode128("a", 10), true},
+		{"Code 128 with no data", NewBarcodeCode128("", 10), false},
+		{"PDF417 with data", NewBarcodePDF417("a", 5), true},
+		{"PDF417 with no data", NewBarcodePDF417("", 5), false},
+		{"origin", NewFieldOrigin(0, 0), false},
+		{"font", NewScalableFont(Font0, 50, 0), false},
+		{"reverse", NewFieldReverse(), false},
+		{"field block", NewFieldBlock(100), false},
+		{"text block", NewTextBlock(100, 50), false},
+		{"comment", NewComment("note"), false},
+		{"change font", NewChangeFont(Font0, 30, 30), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := EndsField(tt.cmd); got != tt.want {
+				t.Errorf("EndsField() = %v, want %v", got, tt.want)
+			}
+			if draws(tt.cmd) && !strings.HasSuffix(tt.cmd.ZPL(), "^FS") {
+				t.Errorf("%T draws, and its ZPL %q does not end with ^FS", tt.cmd, tt.cmd.ZPL())
 			}
 		})
 	}

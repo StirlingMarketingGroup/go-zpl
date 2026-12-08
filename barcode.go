@@ -744,3 +744,71 @@ func (b *BarcodeMaxiCode) WriteTo(w io.Writer) (int64, error) {
 	n, err := io.WriteString(w, b.ZPL())
 	return int64(n), err
 }
+
+// BarcodeCodabar represents a ^BK command for an ANSI Codabar barcode.
+//
+// Start and Stop are the start and stop characters, A, B, C or D. When Data
+// starts and ends with one of them, as carriers write it, Data holds its own,
+// and the renderer does not add Start and Stop.
+type BarcodeCodabar struct {
+	Orientation         Orientation // 0 follows the field direction (^FW)
+	Height              int         // Bar height in dots; 0 uses the ^BY height
+	PrintInterpretation bool        // Human-readable line
+	InterpretationAbove bool        // Print the line above the barcode
+	Start, Stop         rune
+	Data                string
+}
+
+// NewBarcodeCodabar creates an upright Codabar barcode with start and stop
+// character A and the interpretation line below the bars.
+func NewBarcodeCodabar(data string, height int) *BarcodeCodabar {
+	return &BarcodeCodabar{
+		Orientation:         OrientationNormal,
+		Height:              height,
+		PrintInterpretation: true,
+		Start:               'A',
+		Stop:                'A',
+		Data:                data,
+	}
+}
+
+// WithOrientation sets the barcode orientation.
+func (b *BarcodeCodabar) WithOrientation(o Orientation) *BarcodeCodabar {
+	b.Orientation = o
+	return b
+}
+
+// WithInterpretation sets whether to print human-readable text.
+func (b *BarcodeCodabar) WithInterpretation(printText, above bool) *BarcodeCodabar {
+	b.PrintInterpretation = printText
+	b.InterpretationAbove = above
+	return b
+}
+
+// WithStartStop sets the start and stop characters.
+func (b *BarcodeCodabar) WithStartStop(start, stop rune) *BarcodeCodabar {
+	b.Start = start
+	b.Stop = stop
+	return b
+}
+
+// ZPL returns the ZPL representation. The check digit parameter is N, the
+// only value Zebra takes.
+func (b *BarcodeCodabar) ZPL() string {
+	printInterp := 'Y'
+	if !b.PrintInterpretation {
+		printInterp = 'N'
+	}
+	interpAbove := 'N'
+	if b.InterpretationAbove {
+		interpAbove = 'Y'
+	}
+	return fmt.Sprintf("^BK%s,N,%d,%c,%c,%c,%c",
+		b.Orientation, b.Height, printInterp, interpAbove, b.Start, b.Stop) + fieldDataZPL(b.Data)
+}
+
+// WriteTo writes the ZPL to the writer.
+func (b *BarcodeCodabar) WriteTo(w io.Writer) (int64, error) {
+	n, err := io.WriteString(w, b.ZPL())
+	return int64(n), err
+}

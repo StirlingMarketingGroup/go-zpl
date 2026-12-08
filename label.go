@@ -168,15 +168,18 @@ func (l *Label) Commands() []Command {
 }
 
 // HasDrawableContent reports whether the label holds a graphic, field data
-// that is not empty, or a Code 128, QR, DataMatrix, PDF417, Aztec or MaxiCode
-// barcode with data. A command that only sets state, such as a font, a field
-// origin or a comment, does not count. [ParseAll] returns only the blocks for
-// which HasDrawableContent is true.
+// that is not empty, or a Code 128, QR, DataMatrix, PDF417, Aztec, MaxiCode
+// or Codabar barcode with data. A command that only sets state, such as a
+// font, a field origin or a comment, does not count. A FieldGroup counts by
+// the commands it holds. [ParseAll] returns only the blocks for which
+// HasDrawableContent is true.
 func (l *Label) HasDrawableContent() bool {
-	if l == nil {
-		return false
-	}
-	for _, cmd := range l.commands {
+	return l != nil && drawable(l.commands)
+}
+
+// drawable reports whether commands hold what HasDrawableContent counts.
+func drawable(commands []Command) bool {
+	for _, cmd := range commands {
 		switch v := cmd.(type) {
 		case *FieldData:
 			if v.Data != "" {
@@ -206,6 +209,14 @@ func (l *Label) HasDrawableContent() bool {
 			}
 		case *BarcodeMaxiCode:
 			if v.Data != "" {
+				return true
+			}
+		case *BarcodeCodabar:
+			if v.Data != "" {
+				return true
+			}
+		case *FieldGroup:
+			if drawable(v.Commands) {
 				return true
 			}
 		}

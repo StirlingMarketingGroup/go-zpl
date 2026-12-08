@@ -3,6 +3,7 @@ package zpl
 import (
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 )
 
@@ -71,6 +72,135 @@ func (f *FieldData) ZPL() string {
 func (f *FieldData) WriteTo(w io.Writer) (int64, error) {
 	n, err := io.WriteString(w, f.ZPL())
 	return int64(n), err
+}
+
+// FieldGroup is one field made of several commands, written with one ^FS at
+// its end. A command that draws writes the ^FS that ends its field, so a label
+// needs a FieldGroup only for a field that does not end at its one command
+// that draws: one whose own commands, such as a ^A or a ^FR, come after the
+// command that draws, one that draws nothing, or one with two commands that
+// draw, such as a ^GF graphic and a ^FD. A parsed label holds one for each
+// such field. A FieldGroup inside a FieldGroup is a field of its own.
+type FieldGroup struct {
+	Commands []Command
+}
+
+// NewFieldGroup creates one field of commands. It copies the slice, as
+// [Label.AddAll] does.
+func NewFieldGroup(commands ...Command) *FieldGroup {
+	return &FieldGroup{Commands: slices.Clone(commands)}
+}
+
+// ZPL returns the ZPL representation: each command, a command that draws
+// without the ^FS it writes, and then the ^FS that ends the field. Any other
+// command, such as a RawCommand or a command of the caller's own, is written
+// whole: one whose text holds a ^FS ends the field there. A nil command is
+// left out.
+func (g *FieldGroup) ZPL() string {
+	var b strings.Builder
+	for _, cmd := range g.Commands {
+		if cmd == nil {
+			continue
+		}
+		zpl := cmd.ZPL()
+		if draws(cmd) {
+			zpl = strings.TrimSuffix(zpl, "^FS")
+		}
+		b.WriteString(zpl)
+	}
+	b.WriteString("^FS")
+	return b.String()
+}
+
+// WriteTo writes the ZPL to the writer.
+func (g *FieldGroup) WriteTo(w io.Writer) (int64, error) {
+	n, err := io.WriteString(w, g.ZPL())
+	return int64(n), err
+}
+
+// RawCommand is a command as written, such as ^FN1 or ^XGR:LOGO.GRF,1,1. A
+// parsed label holds one for each field command that this package makes no
+// command of its own from: one it does not read, and one that draws nothing,
+// such as a ^BD with no data. Its field then stays a field, of its kind, when
+// the label writes generated ZPL. The renderer draws nothing for it. Text is
+// written as it is: it starts with ^ and uses commas, as the commands of this
+// package do.
+type RawCommand struct {
+	Text string
+}
+
+// NewRawCommand creates a command that writes text as it is.
+func NewRawCommand(text string) *RawCommand {
+	return &RawCommand{Text: text}
+}
+
+// ZPL returns Text.
+func (c *RawCommand) ZPL() string {
+	return c.Text
+}
+
+// WriteTo writes the ZPL to the writer.
+func (c *RawCommand) WriteTo(w io.Writer) (int64, error) {
+	n, err := io.WriteString(w, c.ZPL())
+	return int64(n), err
+}
+
+// RFID is a ^RF command. The data of its field is written to an RFID tag, or
+// read from one, and a Zebra prints nothing for it. The renderer draws
+// nothing for the field data that comes after it in its field. Params is kept
+// as written, and nothing checks it.
+type RFID struct {
+	Params string // the parameters as written after ^RF, such as "W,H": the operation, the format and where on the tag
+}
+
+// NewRFID creates an RFID command with the parameters as written after ^RF.
+func NewRFID(params string) *RFID {
+	return &RFID{Params: params}
+}
+
+// ZPL returns the ZPL representation.
+func (r *RFID) ZPL() string {
+	return "^RF" + r.Params
+}
+
+// WriteTo writes the ZPL to the writer.
+func (r *RFID) WriteTo(w io.Writer) (int64, error) {
+	n, err := io.WriteString(w, r.ZPL())
+	return int64(n), err
+}
+
+// EndsField reports whether a field ends at cmd, so that the commands after it
+// belong to the next field. A FieldGroup ends its field, and so does a command
+// that draws: field data, a box, a circle, a diagonal line, an ellipse, a
+// graphic, a symbol and a barcode. The renderer ends what a field set, such as
+// its ^A and ^FR, at each of them.
+//
+// A Code 128 or PDF417 barcode with no data does not end its field: the
+// renderer draws it with the next field data, unless its FieldGroup ends or
+// another such barcode comes first. It writes ^FD^FS all the same (issue 110).
+func EndsField(cmd Command) bool {
+	switch cmd := cmd.(type) {
+	case *FieldGroup:
+		return true
+	case *BarcodeCode128:
+		return cmd.Data != ""
+	case *BarcodePDF417:
+		return cmd.Data != ""
+	}
+	return draws(cmd)
+}
+
+// draws reports whether cmd is a command that draws: field data, a shape, a
+// graphic, a symbol or a barcode, with or without data. Its ZPL ends with the
+// ^FS that ends its field.
+func draws(cmd Command) bool {
+	switch cmd.(type) {
+	case *FieldData, *GraphicBox, *GraphicCircle, *GraphicDiagonalLine, *GraphicEllipse, *GraphicField,
+		*GraphicSymbol, *BarcodeCode128, *BarcodePDF417, *BarcodeQR, *BarcodeDataMatrix, *BarcodeAztec,
+		*BarcodeMaxiCode, *BarcodeCode39, *BarcodeEAN13, *BarcodeUPCA, *BarcodeInterleaved2of5, *BarcodeCodabar:
+		return true
+	}
+	return false
 }
 
 // FieldTypeset represents a ^FT command for baseline positioning.
@@ -253,9 +383,9 @@ func NewComment(text string) *Comment {
 	return &Comment{Text: text}
 }
 
-// commandStartToSpace writes a space for each byte of a comment that starts a
-// command: ^, ~, STX, ETX and SI. A comment has no escape for them, and each
-// would end it.
+// commandStartToSpace writes a space for each byte that starts a command: ^,
+// ~, STX, ETX and SI. A comment and a command's parameters have no escape for
+// them, and each would end them.
 var commandStartToSpace = strings.NewReplacer("^", " ", "~", " ", "\x02", " ", "\x03", " ", "\x0f", " ")
 
 // ZPL returns the ZPL representation. It writes a space in place of each ^

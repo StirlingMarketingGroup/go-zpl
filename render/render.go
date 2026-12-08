@@ -227,9 +227,7 @@ func (r *Renderer) Render(label *zpl.Label) (image.Image, error) {
 
 	// Process all commands
 	for _, cmd := range label.Commands() {
-		if err := canvas.processCommand(cmd); err != nil {
-			return nil, err
-		}
+		canvas.processCommand(cmd)
 	}
 
 	// ^POI is not applied: see Known Gaps in the package overview.
@@ -346,12 +344,14 @@ type canvas struct {
 
 	// Field state
 	fieldReverse bool
+	fieldRFID    bool        // the field has a ^RF: its data goes to an RFID tag and does not print
 	fieldBlock   zpl.Command // the next field's *zpl.FieldBlock or *zpl.TextBlock; the later command wins
 	useBaseline  bool        // true when position set by ^FT (baseline), false for ^FO (top-left)
 	charSet      int         // ^CI. 28 is UTF-8, the default when a label sets none.
 
 	// Barcode defaults (set by ^BY)
 	barcodeModuleWidth int
+	barcodeRatio       float64 // ^BY wide-to-narrow ratio
 	barcodeHeight      int
 
 	// Pending barcode (waiting for ^FD to provide data)
@@ -381,6 +381,7 @@ func newCanvas(width, height int) (*canvas, error) {
 		defaultFont:        zpl.ScalableFont{Font: zpl.Font0, Orientation: zpl.OrientationNormal},
 		charSet:            zpl.CharSetUTF8,
 		barcodeModuleWidth: 2, // Default module width
+		barcodeRatio:       3.0,
 		barcodeHeight:      100,
 	}, nil
 }
@@ -391,7 +392,7 @@ func (c *canvas) Image() image.Image {
 }
 
 // processCommand handles a single ZPL command.
-func (c *canvas) processCommand(cmd zpl.Command) error { //nolint:unparam // Error return reserved for future commands
+func (c *canvas) processCommand(cmd zpl.Command) {
 	switch v := cmd.(type) {
 	case *zpl.FieldOrigin:
 		c.curX = v.X + c.homeX
@@ -417,16 +418,17 @@ func (c *canvas) processCommand(cmd zpl.Command) error { //nolint:unparam // Err
 		}
 
 	case *zpl.FieldData:
-		// Check if there's a pending barcode waiting for data
 		if c.pendingBarcode != nil {
 			c.drawPendingBarcode(v.Data)
-		} else {
+		} else if !c.fieldRFID {
 			c.drawText(v.Data)
 		}
-		c.endField()
 
 	case *zpl.FieldReverse:
 		c.fieldReverse = true
+
+	case *zpl.RFID:
+		c.fieldRFID = true
 
 	case *zpl.FieldDirection:
 		if v.Orientation != 0 {
@@ -437,19 +439,15 @@ func (c *canvas) processCommand(cmd zpl.Command) error { //nolint:unparam // Err
 
 	case *zpl.GraphicBox:
 		c.drawBox(v)
-		c.endField()
 
 	case *zpl.GraphicCircle:
 		c.drawCircle(v)
-		c.endField()
 
 	case *zpl.GraphicDiagonalLine:
 		c.drawDiagonalLine(v)
-		c.endField()
 
 	case *zpl.GraphicEllipse:
 		c.drawEllipse(v)
-		c.endField()
 
 	case *zpl.BarcodeDefault:
 		c.setBarcodeDefault(v)
@@ -458,44 +456,43 @@ func (c *canvas) processCommand(cmd zpl.Command) error { //nolint:unparam // Err
 		// If barcode has data, draw immediately; otherwise wait for ^FD
 		if v.Data != "" {
 			c.drawBarcode128(v, c.barcodeModuleWidth)
-			c.endField()
 		} else {
 			c.pendingBarcode = v
 		}
 
 	case *zpl.GraphicField:
 		c.drawGraphicField(v)
-		c.endField()
 
 	case *zpl.BarcodeMaxiCode:
 		c.drawMaxiCode(v)
-		c.endField()
 
 	case *zpl.BarcodeQR:
 		c.drawQRCode(v)
-		c.endField()
 
 	case *zpl.BarcodeDataMatrix:
 		c.drawDataMatrix(v)
-		c.endField()
 
 	case *zpl.BarcodePDF417:
 		// If barcode has data, draw immediately; otherwise wait for ^FD
 		if v.Data != "" {
 			c.drawPDF417(v)
-			c.endField()
 		} else {
 			c.pendingBarcode = v
 		}
 
 	case *zpl.BarcodeAztec:
 		c.drawAztec(v)
-		c.endField()
 
-	case *zpl.GraphicSymbol, *zpl.BarcodeCode39, *zpl.BarcodeEAN13, *zpl.BarcodeUPCA, *zpl.BarcodeInterleaved2of5:
-		// Not drawn yet (issues 44 to 47), but each writes the ^FS that ends
-		// its field.
-		c.endField()
+	case *zpl.BarcodeCodabar:
+		c.drawCodabar(v)
+
+	case *zpl.FieldGroup:
+		for _, inner := range v.Commands {
+			c.processCommand(inner)
+		}
+		// A barcode that still waits for its data ends with its field, and
+		// draws nothing.
+		c.pendingBarcode = nil
 
 	case *zpl.Comment:
 		// Comments are ignored
@@ -510,7 +507,9 @@ func (c *canvas) processCommand(cmd zpl.Command) error { //nolint:unparam // Err
 		c.charSet = v.CharSet
 	}
 
-	return nil
+	if zpl.EndsField(cmd) {
+		c.endField()
+	}
 }
 
 // drawPendingBarcode renders a pending barcode with the given data.
@@ -530,11 +529,12 @@ func (c *canvas) drawPendingBarcode(data string) {
 	c.pendingBarcode = nil
 }
 
-// endField clears what applies to a single field, ^A, ^FB and ^FR, once that
-// field is drawn.
+// endField clears what applies to a single field, ^A, ^FB, ^FR and ^RF, once
+// the field ends: see [zpl.EndsField].
 func (c *canvas) endField() {
 	c.fieldBlock = nil
 	c.fieldReverse = false
+	c.fieldRFID = false
 	c.fieldFont = zpl.ScalableFont{}
 }
 

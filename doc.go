@@ -47,8 +47,9 @@
 // [Label.SetSize], and the rest) or a change to a command value makes them
 // generate something else, [Label.ZPL] writes what the commands generate,
 // the edit methods return an error, and [Label.Fields] returns nil. What the
-// commands generate holds only the commands the parser knows: one it leaves
-// out, such as ^B3 or ^FN, is gone.
+// commands generate holds the commands the parser reads, and each field
+// command it does not read, such as ^B3 or ^FN, as a [RawCommand]. Another
+// command it does not read, such as ^MD, is gone.
 //
 // A [Field] says what it is and where it is. [Field.Kind] is text, a
 // graphic, a barcode, RFID data or none of them, whether or not the parser
@@ -125,6 +126,9 @@
 // Each command that draws writes the ^FS that ends its field: field data, a
 // barcode, a box, a circle, a diagonal line, an ellipse, a symbol and a
 // graphic. Give each one its own [NewFieldOrigin] or [NewFieldTypeset].
+// A [FieldGroup] is one field of several commands, written with one ^FS: use
+// one for a field whose own commands, such as a ^A or a ^FR, come after the
+// command that draws it.
 //
 // # Command-Line Tools
 //

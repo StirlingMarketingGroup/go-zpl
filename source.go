@@ -290,8 +290,9 @@ func (l *Label) DeleteField(index int) error {
 // NewScalableFont and NewFieldData. A command that draws (field data, a
 // barcode, a shape, a symbol or a graphic) writes the ^FS that ends its
 // field, so it is the last command. When the last command writes no ^FS, as
-// NewScalableFont does not, InsertField adds it. The commands cannot
-// hold ^CC, ^CT or ^CD. Each command is written as its ZPL, as Add writes it.
+// NewScalableFont does not, InsertField adds it. A [FieldGroup] is one field:
+// a ^A or a ^FR after field data goes in one. The commands cannot hold ^CC,
+// ^CT or ^CD. Each command is written as its ZPL, as Add writes it.
 // Each ^ and ~ that starts a command then becomes the caret or the tilde in
 // force where the field goes, an SI stays as it is, and each comma of a
 // command becomes the delimiter in force there. Four kinds of comma are

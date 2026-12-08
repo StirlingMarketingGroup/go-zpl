@@ -55,23 +55,23 @@ func TestParseFontCommands(t *testing.T) {
 
 // A font command is read as it is written: a part it leaves out is zero, and
 // a ^CF that names no height and no width sets OmitSize. Its ZPL reads back
-// the same. A field whose ^A draws nothing ends with an empty field data, so
-// the ^A does not reach the next field.
+// the same. A field whose ^A draws nothing is one FieldGroup, so the ^A does
+// not reach the next field. A field that a ^XZ ends is one too.
 func TestParseReadsFontCommandsAsWritten(t *testing.T) {
 	tests := []struct {
 		src  string
 		want []Command
 	}{
-		{"^XA^A0,30^XZ", []Command{&ScalableFont{Font: Font0, Height: 30}}},
-		{"^XA^AEN,56^XZ", []Command{&ScalableFont{Font: FontE, Orientation: OrientationNormal, Height: 56}}},
-		{"^XA^AdN^XZ", []Command{&ScalableFont{Font: FontD, Orientation: OrientationNormal}}},
+		{"^XA^A0,30^XZ", []Command{NewFieldGroup(&ScalableFont{Font: Font0, Height: 30})}},
+		{"^XA^AEN,56^XZ", []Command{NewFieldGroup(&ScalableFont{Font: FontE, Orientation: OrientationNormal, Height: 56})}},
+		{"^XA^AdN^XZ", []Command{NewFieldGroup(&ScalableFont{Font: FontD, Orientation: OrientationNormal})}},
 		{"^XA^CF0^XZ", []Command{&ChangeFont{Font: Font0, OmitSize: true}}},
 		{"^XA^CF,60^XZ", []Command{&ChangeFont{Height: 60}}},
 		{"^XA^CF,0,0,0^XZ", []Command{&ChangeFont{}}},
 		{"^XA^CFB,,20^XZ", []Command{&ChangeFont{Font: FontB, Width: 20}}},
 		{"^XA^FW,1^XZ", []Command{&FieldDirection{}}},
 		{"^XA^FWr^XZ", []Command{NewFieldDirection(OrientationRotated90)}},
-		{"^XA^FO10,10^A0N,20^FS^XZ", []Command{NewFieldOrigin(10, 10), NewScalableFont(Font0, 20, 0), NewFieldData("")}},
+		{"^XA^FO10,10^A0N,20^FS^XZ", []Command{NewFieldGroup(NewFieldOrigin(10, 10), NewScalableFont(Font0, 20, 0))}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.src, func(t *testing.T) {
@@ -107,6 +107,32 @@ func TestParseKeepsLiteralParams(t *testing.T) {
 	}
 	if !slices.Equal(ids, []string{"LOT42 "}) {
 		t.Errorf("^BO IDs %q, want %q", ids, "LOT42 ")
+	}
+}
+
+// A ^BK reads as a BarcodeCodabar with its field data. A parameter it leaves
+// out takes Zebra's default, and an orientation it leaves out stays unset, to
+// follow the field direction.
+func TestParseBarcodeCodabar(t *testing.T) {
+	tests := []struct {
+		src  string
+		want *BarcodeCodabar
+	}{
+		{"^XA^BKN,N,100,N,N,B,D^FDB0000000000000430D^FS^XZ", NewBarcodeCodabar("B0000000000000430D", 100).WithInterpretation(false, false).WithStartStop('B', 'D')},
+		{"^XA^BKN^FD123^FS^XZ", NewBarcodeCodabar("123", 0)},
+		{"^XA^BK^FD123^FS^XZ", NewBarcodeCodabar("123", 0).WithOrientation(0)},
+		{"^XA^BKr,N,50,Y,Y^FD123^FS^XZ", NewBarcodeCodabar("123", 50).WithOrientation(OrientationRotated90).WithInterpretation(true, true)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.src, func(t *testing.T) {
+			if got := mustParse(t, tt.src).Commands(); !reflect.DeepEqual(got, []Command{tt.want}) {
+				t.Errorf("commands %#v, want one %+v", got, tt.want)
+			}
+		})
+	}
+	// A block prints when its Codabar has data.
+	if n := len(mustParseAll(t, "^XA^BKN^FD123^FS^XZ^XA^BKN^FD^FS^XZ")); n != 1 {
+		t.Errorf("ParseAll returned %d labels, want the one whose Codabar has data", n)
 	}
 }
 
@@ -332,7 +358,7 @@ func TestParseAllReturnsCompressedGraphicLabel(t *testing.T) {
 func TestFieldHexStaysInForce(t *testing.T) {
 	label := mustParse(t, "^XA^BC^FH_^BY2^FD_41^FS^XZ")
 	want := []string{"BarcodeDefault", "BarcodeCode128:A"}
-	if got := commandKinds(label); !slices.Equal(got, want) {
+	if got := commandKinds(label.Commands()); !slices.Equal(got, want) {
 		t.Errorf("commands %q, want %q", got, want)
 	}
 }
@@ -383,7 +409,7 @@ func TestBarcodeFieldDataAfterOtherCommands(t *testing.T) {
 		{
 			name: "field commands on the way",
 			src:  "^XA^FO0,0^BQN,2,4^FR^FN1^FO5,5^FDMA,PARCEL^FS^XZ",
-			twin: "^XA^FO0,0^FR^FO5,5^BQN,2,4^FDMA,PARCEL^FS^XZ",
+			twin: "^XA^FO0,0^FR^FN1^FO5,5^BQN,2,4^FDMA,PARCEL^FS^XZ",
 		},
 	}
 	for _, tt := range tests {
@@ -396,22 +422,25 @@ func TestBarcodeFieldDataAfterOtherCommands(t *testing.T) {
 
 	// A graphic or another barcode ends the search, and the first barcode has
 	// no data of its own. After a graphic the ^FD is left in the field; after
-	// another barcode, that one takes it.
+	// another barcode, that one takes it, and the first one still waits for
+	// data where the field ends, so a FieldGroup ends the first barcode with
+	// the field.
 	for src, want := range map[string][]string{
-		"^XA^FO0,0^BCN,50^GB9,9,2^FD123^FS^XZ": {"FieldOrigin", "BarcodeCode128:", "GraphicBox", "FieldData:123"},
-		"^XA^FO0,0^BCN,50^BCN,60^FD123^FS^XZ":  {"FieldOrigin", "BarcodeCode128:", "BarcodeCode128:123"},
+		"^XA^FO0,0^BCN,50^GB9,9,2^FD123^FS^XZ": {"FieldGroup[FieldOrigin BarcodeCode128: GraphicBox FieldData:123]"},
+		"^XA^FO0,0^BCN,50^BCN,60^FD123^FS^XZ":  {"FieldGroup[FieldOrigin BarcodeCode128: BarcodeCode128:123]"},
 	} {
-		if got := commandKinds(mustParse(t, src)); !slices.Equal(got, want) {
+		if got := commandKinds(mustParse(t, src).Commands()); !slices.Equal(got, want) {
 			t.Errorf("%s: commands %q, want %q", src, got, want)
 		}
 	}
 }
 
-// A ^FH whose field has no data ends with that field.
+// A ^FH whose field has no data ends with that field. The field draws
+// nothing, so it is one FieldGroup, and it keeps the ^FH as written.
 func TestFieldHexEndsWithItsField(t *testing.T) {
 	label := mustParse(t, "^XA^FO0,0^FH^FS^FO0,20^FD_41^FS^XZ")
-	want := []string{"FieldOrigin", "FieldOrigin", "FieldData:_41"}
-	if got := commandKinds(label); !slices.Equal(got, want) {
+	want := []string{"FieldGroup[FieldOrigin RawCommand:^FH]", "FieldOrigin", "FieldData:_41"}
+	if got := commandKinds(label.Commands()); !slices.Equal(got, want) {
 		t.Errorf("commands %q, want %q", got, want)
 	}
 	if got := label.Fields()[1].Data; got != "_41" {
@@ -419,25 +448,18 @@ func TestFieldHexEndsWithItsField(t *testing.T) {
 	}
 }
 
-// A barcode whose field has an empty ^FD, or none, has empty data. The next
-// field's text stays text.
+// A barcode whose field has an empty ^FD, or none, has empty data. The field
+// is one FieldGroup. The next field's text stays text.
 func TestBarcodeWithEmptyFieldData(t *testing.T) {
 	for _, barcode := range []string{"^BCN,40^FD^FS", "^B7N,5,2^FD^FS", "^BCN,40^FS", "^B7N,5,2^FS", "^BCN,40\x0f"} {
 		t.Run(barcode, func(t *testing.T) {
 			label := mustParse(t, "^XA^FO0,0"+barcode+"^FO0,60^FDName^FS^XZ")
-			var got []string
-			for _, cmd := range label.Commands() {
-				switch v := cmd.(type) {
-				case *BarcodeCode128:
-					got = append(got, "barcode:"+v.Data)
-				case *BarcodePDF417:
-					got = append(got, "barcode:"+v.Data)
-				case *FieldData:
-					got = append(got, "data:"+v.Data)
-				}
+			group := "FieldGroup[FieldOrigin BarcodeCode128:]"
+			if strings.HasPrefix(barcode, "^B7") {
+				group = "FieldGroup[FieldOrigin BarcodePDF417:]"
 			}
-			want := []string{"barcode:", "data:", "data:Name"}
-			if !slices.Equal(got, want) {
+			want := []string{group, "FieldOrigin", "FieldData:Name"}
+			if got := commandKinds(label.Commands()); !slices.Equal(got, want) {
 				t.Errorf("commands %q, want %q", got, want)
 			}
 		})
@@ -562,10 +584,9 @@ func TestParseGraphicField(t *testing.T) {
 	}
 }
 
-// commandKinds names each command of a parsed label, with its data where it
-// has some, so a test can compare the whole list.
-func commandKinds(label *Label) []string {
-	commands := label.Commands()
+// commandKinds names each command, with its data where it has some, so a test
+// can compare the whole list. A FieldGroup names the commands it holds.
+func commandKinds(commands []Command) []string {
 	kinds := make([]string, len(commands))
 	for i, cmd := range commands {
 		kinds[i] = strings.TrimPrefix(fmt.Sprintf("%T", cmd), "*zpl.")
@@ -574,6 +595,14 @@ func commandKinds(label *Label) []string {
 			kinds[i] += ":" + v.Data
 		case *BarcodeCode128:
 			kinds[i] += ":" + v.Data
+		case *BarcodePDF417:
+			kinds[i] += ":" + v.Data
+		case *FieldGroup:
+			kinds[i] = "FieldGroup[" + strings.Join(commandKinds(v.Commands), " ") + "]"
+		case *RawCommand:
+			kinds[i] += ":" + v.Text
+		case *RFID:
+			kinds[i] += ":" + v.Params
 		}
 	}
 	return kinds
@@ -586,34 +615,164 @@ func TestParseFieldsThatDrawNothing(t *testing.T) {
 		want []string
 	}{
 		{
-			name: "reverse print with nothing to draw gets an empty field data",
+			name: "reverse print with nothing to draw is one field group",
 			src:  "^XA^FO0,0^FR^FN1^FS^FO0,60^FDName^FS^XZ",
-			want: []string{"FieldOrigin", "FieldReverse", "FieldData:", "FieldOrigin", "FieldData:Name"},
+			want: []string{"FieldGroup[FieldOrigin FieldReverse RawCommand:^FN1]", "FieldOrigin", "FieldData:Name"},
 		},
 		{
-			name: "field block with nothing to draw gets an empty field data",
+			name: "field block with nothing to draw is one field group",
 			src:  "^XA^FO0,0^FB20,1^FN1^FS^FO0,60^FDName^FS^XZ",
-			want: []string{"FieldOrigin", "FieldBlock", "FieldData:", "FieldOrigin", "FieldData:Name"},
+			want: []string{"FieldGroup[FieldOrigin FieldBlock RawCommand:^FN1]", "FieldOrigin", "FieldData:Name"},
 		},
 		{
-			name: "text block with nothing to draw gets an empty field data",
+			name: "text block with nothing to draw is one field group",
 			src:  "^XA^FO0,0^TBN,20,20^FN1^FS^FO0,60^FDName^FS^XZ",
-			want: []string{"FieldOrigin", "TextBlock", "FieldData:", "FieldOrigin", "FieldData:Name"},
+			want: []string{"FieldGroup[FieldOrigin TextBlock RawCommand:^FN1]", "FieldOrigin", "FieldData:Name"},
 		},
 		{
 			name: "barcode at the end of the input has no data",
 			src:  "^XA^FO0,0^BCN,50",
-			want: []string{"FieldOrigin", "BarcodeCode128:"},
+			want: []string{"FieldGroup[FieldOrigin BarcodeCode128:]"},
 		},
 		{
-			name: "MaxiCode with no field data is not added",
+			name: "MaxiCode with no field data is kept as written",
 			src:  "^XA^FO0,0^BD2^FS^FO0,60^FDName^FS^XZ",
-			want: []string{"FieldOrigin", "FieldOrigin", "FieldData:Name"},
+			want: []string{"FieldGroup[FieldOrigin RawCommand:^BD2]", "FieldOrigin", "FieldData:Name"},
+		},
+		{
+			name: "a field of a lone ^FH keeps it",
+			src:  "^XA^FH^FS^FO0,60^FDName^FS^XZ",
+			want: []string{"FieldGroup[RawCommand:^FH]", "FieldOrigin", "FieldData:Name"},
+		},
+		{
+			name: "a ^FH before a command that opens no field is kept",
+			src:  "^XA^FH^CF0,30^FS^FO0,60^FDx^FS^XZ",
+			want: []string{"FieldGroup[RawCommand:^FH ChangeFont]", "FieldOrigin", "FieldData:x"},
+		},
+		{
+			name: "a ^FH after the field data is kept",
+			src:  "^XA^FO0,0^FDa^FH^FS^XZ",
+			want: []string{"FieldGroup[FieldOrigin FieldData:a RawCommand:^FH]"},
+		},
+		{
+			name: "each ^FH before the field data is used up by it",
+			src:  "^XA^FO0,0^FH_^FH#^FDa#41^FS^XZ",
+			want: []string{"FieldOrigin", "FieldData:aA"},
+		},
+		{
+			name: "a ^FH keeps an indicator that is the delimiter in force",
+			src:  "^XA^CD_^FH_^FS^XZ",
+			want: []string{"FieldGroup[RawCommand:^FH_]"},
+		},
+		{
+			name: "a field of a graphic with no data keeps it",
+			src:  "^XA^GFA,0,0,1,^FS^XZ",
+			want: []string{"FieldGroup[RawCommand:^GFA,0,0,1,]"},
+		},
+		{
+			name: "a binary graphic that counts no bytes is kept",
+			src:  "^XA^GFB,0,0,1,^FS^XZ",
+			want: []string{"FieldGroup[RawCommand:^GFB,0,0,1,]"},
+		},
+		{
+			name: "a graphic in a format that is none of A, B and C is kept",
+			src:  "^XA^GFX,1,1,1,FF^FS^XZ",
+			want: []string{"FieldGroup[RawCommand:^GFX,1,1,1,FF]"},
+		},
+		{
+			name: "a binary graphic cut off before its data adds no command",
+			src:  "^XA^GFB,5,5,1,",
+			want: []string{},
+		},
+		{
+			name: "a caret at the end of a command is left out",
+			src:  "^XA^CC!!FO0,0!FN1^!FDa!FS!XZ",
+			want: []string{"FieldOrigin", "RawCommand:^FN1", "FieldData:a"},
+		},
+		{
+			name: "a caret that a ^CC made text is written as a space",
+			src:  "^XA^CC!!FO0,0!FN1^FS!FDa!FS!XZ",
+			want: []string{"FieldOrigin", "RawCommand:^FN1 FS", "FieldData:a"},
+		},
+		{
+			name: "a font after the field data stays in its field",
+			src:  "^XA^FO0,0^FDa^A0N,50^FS^FO0,80^FDb^FS^XZ",
+			want: []string{"FieldGroup[FieldOrigin FieldData:a ScalableFont]", "FieldOrigin", "FieldData:b"},
+		},
+		{
+			name: "SI ends a field that goes on after its data",
+			src:  "^XA^FO0,0^FDa^FR\x0f^XZ",
+			want: []string{"FieldGroup[FieldOrigin FieldData:a FieldReverse]"},
+		},
+		{
+			name: "a field with only an origin",
+			src:  "^XA^FO0,0^FS^XZ",
+			want: []string{"FieldGroup[FieldOrigin]"},
+		},
+		{
+			name: "a field with no ^FS ends with its block",
+			src:  "^XA^FO0,0^FDa^A0N,50^XZ",
+			want: []string{"FieldGroup[FieldOrigin FieldData:a ScalableFont]"},
+		},
+		{
+			name: "a comment between fields opens no field",
+			src:  "^XA^FO0,0^FDa^FS^FX note^FS^XZ",
+			want: []string{"FieldOrigin", "FieldData:a", "Comment"},
+		},
+		{
+			name: "a field of a command the parser does not read stays a field",
+			src:  "^XA^FO0,0^FDa^FS^FN1^FS^XZ",
+			want: []string{"FieldOrigin", "FieldData:a", "FieldGroup[RawCommand:^FN1]"},
+		},
+		{
+			name: "a barcode with no data",
+			src:  "^XA^FO0,0^BCN,50^FS^XZ",
+			want: []string{"FieldGroup[FieldOrigin BarcodeCode128:]"},
+		},
+		{
+			name: "a field that draws nothing after a field that draws",
+			src:  "^XA^FO0,0^FDa^FS^FO0,60^FN1^FS^XZ",
+			want: []string{"FieldOrigin", "FieldData:a", "FieldGroup[FieldOrigin RawCommand:^FN1]"},
+		},
+		{
+			name: "a comment between those fields stays between them",
+			src:  "^XA^FO0,0^FDa^FS^FX note^FO0,60^FN1^FS^XZ",
+			want: []string{"FieldOrigin", "FieldData:a", "Comment", "FieldGroup[FieldOrigin RawCommand:^FN1]"},
+		},
+		{
+			name: "two field groups in a row",
+			src:  "^XA^FO0,0^FR^FS^FO0,60^FN1^FS^XZ",
+			want: []string{"FieldGroup[FieldOrigin FieldReverse]", "FieldGroup[FieldOrigin RawCommand:^FN1]"},
+		},
+		{
+			name: "a barcode that still waits for its data past a graphic is one field group",
+			src:  "^XA^FO0,0^BCN,50^GB1,1,1^FS^FO0,60^FDx^FS^XZ",
+			want: []string{"FieldGroup[FieldOrigin BarcodeCode128: GraphicBox]", "FieldOrigin", "FieldData:x"},
+		},
+		{
+			name: "a barcode, a graphic and the barcode's data are one field group",
+			src:  "^XA^FO0,0^BCN,50^GB1,1,1^FDx^FS^XZ",
+			want: []string{"FieldGroup[FieldOrigin BarcodeCode128: GraphicBox FieldData:x]"},
+		},
+		{
+			name: "two commands that draw in one field",
+			src:  "^XA^FO0,0^GB10,10,1^FO20,20^FDa^FS^FO0,60^FDb^FS^XZ",
+			want: []string{"FieldGroup[FieldOrigin GraphicBox FieldOrigin FieldData:a]", "FieldOrigin", "FieldData:b"},
+		},
+		{
+			name: "an RFID command is a field setting",
+			src:  "^XA^FO0,0^RFW,H^FD1234^FS^XZ",
+			want: []string{"FieldOrigin", "RFID:W,H", "FieldData:1234"},
+		},
+		{
+			name: "a field command the parser does not read keeps its text, with commas",
+			src:  "^XA^CD;^FO0;0^XGR:LOGO.GRF;1;1 ^FS^XZ",
+			want: []string{"FieldGroup[FieldOrigin RawCommand:^XGR:LOGO.GRF,1,1]"},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := commandKinds(mustParse(t, tt.src)); !slices.Equal(got, tt.want) {
+			if got := commandKinds(mustParse(t, tt.src).Commands()); !slices.Equal(got, tt.want) {
 				t.Errorf("commands %q, want %q", got, tt.want)
 			}
 		})
@@ -1348,6 +1507,12 @@ func roundTripInputs() []string {
 		"^XA^CD\xe9^FO1\xe92^FDA^FS^XZ",
 		"^XA^CD^^FO1^2^FDA^FS^XZ",
 		"^XA^CF0^CF,60^FWR^FW,1^FO0,0^A0,30^FDX^FS^FO0,40^A0N,20^FS^XZ",
+		"^XA^FO0,0^FDa^A0N,50^FS^FO0,80^FDb^FS^XZ",
+		"^XA^FO0,0^FDa^FS^FX n^FO0,60^FN1^FS^XZ",
+		"^XA^FO0,0^BCN,50^GB1,1,1^FX n^FS^FO0,60^FDx^FS^XZ",
+		"^XA^GFA,1,1,1,FF^FO20,20^FDx^FS^XZ",
+		"^XA^FH^FS^FO0,0^BD2^FS^CC!!FO0,0!FN1^FS!FDa!FS!XZ",
+		"^XA^FH^CF0,30^FS^FO0,0^FDa^FH^FS^GFB,5,5,1,",
 		shapes.ZPL(),
 	}
 }
@@ -1357,20 +1522,26 @@ func checkRoundTrip(t *testing.T, src string) {
 	labels := mustParseAll(t, src)
 	// A parsed graphic gives its dots, and no more of them than its count.
 	// The hex digits the parser stored read back as themselves, so Bitmap
-	// decodes them a second time safely.
-	for _, label := range labels {
-		for _, cmd := range label.Commands() {
-			gf, ok := cmd.(*GraphicField)
-			if !ok {
-				continue
-			}
-			if dots := gf.Bitmap(); gf.TotalBytes > 0 && len(dots) > gf.TotalBytes {
-				t.Fatalf("a graphic of %d bytes has a bitmap of %d", gf.TotalBytes, len(dots))
-			}
-			if digits, ok := graphicFieldHex(gf.Data, gf.BytesPerRow); gf.Format == GraphicFieldASCII && ok && digits != gf.Data {
-				t.Fatalf("the data of a parsed graphic, %d digits, reads back as %d digits", len(gf.Data), len(digits))
+	// decodes them a second time safely. A graphic in a FieldGroup is
+	// checked too.
+	var checkGraphics func([]Command)
+	checkGraphics = func(commands []Command) {
+		for _, cmd := range commands {
+			switch v := cmd.(type) {
+			case *FieldGroup:
+				checkGraphics(v.Commands)
+			case *GraphicField:
+				if dots := v.Bitmap(); v.TotalBytes > 0 && len(dots) > v.TotalBytes {
+					t.Fatalf("a graphic of %d bytes has a bitmap of %d", v.TotalBytes, len(dots))
+				}
+				if digits, ok := graphicFieldHex(v.Data, v.BytesPerRow); v.Format == GraphicFieldASCII && ok && digits != v.Data {
+					t.Fatalf("the data of a parsed graphic, %d digits, reads back as %d digits", len(v.Data), len(digits))
+				}
 			}
 		}
+	}
+	for _, label := range labels {
+		checkGraphics(label.Commands())
 	}
 	if len(labels) > 0 {
 		if got := joinZPL(labels); got != src {

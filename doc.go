@@ -50,6 +50,16 @@
 // commands generate holds only the commands the parser knows: one it leaves
 // out, such as ^B3 or ^FN, is gone.
 //
+// A [Field] says what it is and where it is. [Field.Kind] is text, a
+// graphic, a barcode, RFID data or none of them, whether or not the parser
+// models the field's commands. [Field.Pos] and [Field.End] are its place in
+// the label's text. [Field.X] and [Field.Y] are its place on the label when
+// [Field.HasOrigin] is true: a field with no ^FO and no ^FT does not say
+// where it is. [Field.Font] is the font its text is drawn in: its own ^A, or
+// the ^CF and the ^FW in force. So a caller can find the text fields of one
+// column, change them with [Label.SetFieldData], and check that every
+// barcode and graphic is still as it was.
+//
 // The data of a text field is bytes in the character set that the label's
 // ^CI selects. [Field.CharacterSet] is the set in force at a field, and
 // [CharacterSetEncoding] gives the encoding that turns the data into text

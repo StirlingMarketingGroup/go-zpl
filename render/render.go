@@ -63,14 +63,26 @@
 //     0's typeface (issue 49).
 //   - ^FW turns text whose font command asks for normal orientation, such as
 //     ^A0N (issue 73).
+//   - The font in force is not kept as a Zebra keeps it. A ^A stays in
+//     force for the fields after it. A ^A that gives no height is drawn at
+//     its font's own default height (30 dots for font 0), not at the ^CF
+//     size. A ^A of a font A to Z that gives no width is drawn at a fixed
+//     width for that font, not in proportion to its height. A ^CF or ^FW
+//     that leaves a part out sets that part back (issue 87).
+//   - A ^A@, which names a font file, and a ^A with no font letter are not
+//     read: their text is drawn in the font in force (issue 90).
 //   - Some parameters change nothing. Among them are the corner rounding of
 //     ^GB, the hanging indent and the justified alignment of ^FB, the check
 //     digit of ^BC, the model of ^BQ, the quality level and the aspect ratio
 //     of ^BX, the truncation of ^B7 and the menu symbol of ^BO (issue 71).
 //   - The label home does not move a field that has no ^FO and no ^FT
 //     (issue 69).
+//   - A ^FT that leaves a coordinate out is drawn with that coordinate at 0,
+//     not after the field before it (issue 88).
 //   - ^CD is not read: a label that changes the parameter delimiter is drawn
 //     wrongly (issue 63).
+//   - ^MU is not read: a label written in inches or millimetres is drawn as
+//     if its numbers were dots (issue 91).
 //   - Text is read as code page 850 under ^CI0 to ^CI13, as Windows-1252
 //     under ^CI27 and as UTF-8 under every other set. The replaced
 //     characters of sets 0 to 12, the other code pages, and a ^CI set before

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -28,20 +29,103 @@ type parsedSource struct {
 
 var errNotParsed = errors.New("zpl: the label has no source to edit: it was built, or it was changed after it was parsed")
 
+// FieldKind says what a field of a parsed label is. The commands of the field
+// decide it. When a field has commands of more than one kind, the kind that
+// comes last in the list below wins: a field with a ^GB box and a ^BC barcode
+// is a FieldBarcode.
+type FieldKind uint8
+
+const (
+	// FieldOther is a field with none of the commands that make another
+	// kind, such as ^FO10,10^FS, or the ^FN1^FS that a stored format fills
+	// in later.
+	FieldOther FieldKind = iota
+	// FieldText is a field whose data prints as text: it has a ^FD or a ^FV,
+	// or a ^SN, whose serial number Field.Data does not hold.
+	FieldText
+	// FieldGraphic is a field with a graphic command (^GB, ^GC, ^GD, ^GE, ^GF
+	// or ^GS) or a stored image (^XG, ^IM or ^IL). When it has data, the data
+	// names the symbols of a ^GS, or prints as text with the graphic.
+	FieldGraphic
+	// FieldBarcode is a field with a barcode command, such as ^BC or ^BQ. Its
+	// data is what the barcode command reads: for a QR code, the switches
+	// and the comma before what the symbol holds. ^BY is not a barcode
+	// command: it sets the defaults of the barcodes after it.
+	FieldBarcode
+	// FieldRFID is a field with a ^RF command. Its data is written to an RFID
+	// tag or read from one, and does not print.
+	FieldRFID
+)
+
+var fieldKindNames = [...]string{
+	FieldOther:   "other",
+	FieldText:    "text",
+	FieldGraphic: "graphic",
+	FieldBarcode: "barcode",
+	FieldRFID:    "RFID",
+}
+
+// String returns the kind as a word: "text", "graphic", "barcode", "RFID" or
+// "other". A value that is none of the kinds reads as "FieldKind(5)", with
+// its own number.
+func (k FieldKind) String() string {
+	if int(k) < len(fieldKindNames) {
+		return fieldKindNames[k]
+	}
+	return "FieldKind(" + strconv.Itoa(int(k)) + ")"
+}
+
 // Field is one field of a parsed label: the commands from its first field
-// command through ^FS.
+// command through ^FS, or to the end of its ^XA block when it has no ^FS.
 type Field struct {
 	// ZPL is the field as written: its commands through ^FS, and the text
 	// after the ^FS up to its last byte that is not white space. When a line
 	// break follows, ZPL also holds the spaces and tabs up to it and the line
-	// break itself.
+	// break itself. A field with no ^FS runs to the ^XZ of its block, or to
+	// the end of the text when the block has none.
 	ZPL string
-	// Data is the text of the field's ^FD or ^FV command, with ^FH escapes
-	// decoded. For a QR code it includes the switches before the comma.
-	Data string
+	// Pos and End are where ZPL is in the text that [Label.ZPL] returns, as
+	// byte offsets: label.ZPL()[field.Pos:field.End] is field.ZPL. An edit
+	// moves the fields after it, so read Fields again after one.
+	Pos, End int
+	// X and Y are the coordinates that the field's ^FO or ^FT gives, in dots.
+	// They say where the field is only when HasOrigin is true. The label
+	// home (^LH) is not added. A coordinate that the command leaves out is
+	// 0. When the field has several of these commands, the last one counts.
+	X, Y int
+	// Typeset reports whether that command is a ^FT. A ^FO gives the top
+	// left corner of the field. A ^FT gives the bottom left corner of a
+	// barcode or a graphic, and the start of a baseline of text: of its one
+	// line, or of the last line that its ^FB can hold. A third parameter of
+	// 1 on either command right-justifies the field, so that upright text
+	// ends at X. The field's ZPL has that parameter.
+	Typeset bool
+	// HasOrigin reports whether the field's own commands say where it is. A
+	// ^FO does: it puts a coordinate it leaves out at 0. A ^FT does when it
+	// gives both coordinates: a printer puts a ^FT that leaves one out after
+	// the field before it. A field with neither command, such as one that
+	// starts with ^FM, has no origin, and its X and Y are 0.
+	HasOrigin bool
+	// Kind says what the field is: text, a graphic, a barcode, RFID data, or
+	// none of them.
+	Kind FieldKind
 	// HasData reports whether the field has a ^FD or ^FV command. A ^GB box
 	// has none.
 	HasData bool
+	// HexIndicator is the character that starts a hex escape in the data as
+	// written: the one the field's ^FH names, or '_' when the ^FH names
+	// none. It is 0 when the field has no data, and when the data has no ^FH
+	// before it: [Label.SetFieldData] then returns an error for data that
+	// holds the caret.
+	HexIndicator byte
+	// Data is the text of the field's ^FD or ^FV command, with ^FH escapes
+	// decoded. For a QR code it includes the switches before the comma.
+	Data string
+	// DataPos and DataEnd are where the data is in the text that [Label.ZPL]
+	// returns: label.ZPL()[field.DataPos:field.DataEnd] is the data as
+	// written, with its ^FH escapes. Both are 0 when HasData is false. To
+	// change the data, use [Label.SetFieldData].
+	DataPos, DataEnd int
 	// CharacterSet is the ^CI set in force where the field's data is read:
 	// the one the last ^CI before it in the label selects, or 28, UTF-8, when
 	// the label has none before it. A printer does not start at 28: it keeps
@@ -49,10 +133,40 @@ type Field struct {
 	// gives the encoding that turns Data into text and text into data.
 	// CharacterSet is 0 when HasData is false.
 	CharacterSet int
+	// Font is the font in force where the field's text is read, as a ^A
+	// command: at the field's ^FD, ^FV or ^SN. The text of a FieldText is
+	// drawn in it. A barcode and a ^GS symbol take their size from their own
+	// command. A field with none of the three commands has the zero Font.
+	//
+	// A field with no ^A before its text has the default font: the font,
+	// the height and the width that ^CF set, and the orientation that ^FW
+	// set. A ^CF that names no font keeps the font. One that names no
+	// height and no width keeps both, and one that names either sets the
+	// other to 0. A ^FW that names no rotation keeps the rotation. With no
+	// ^CF and no ^FW, the default is font 0, 30 dots high, in normal
+	// orientation, as the renderer starts. A printer keeps the ^CF and the
+	// ^FW it was last given.
+	//
+	// A field with a ^A has that font, at the height and the width the ^A
+	// gives. A ^A applies to its own field only. One that names no font has
+	// the default font, and one that names no orientation has the one ^FW
+	// set. The font of a ^A@, which names a font file, is '@': the file's
+	// name is in ZPL. A ^TB that names a rotation turns the text of its
+	// field, so that rotation is the Orientation.
+	//
+	// A height or a width of 0 is one that the command does not give. A
+	// printer works it out from the other one, from the font, or from the
+	// ^CF.
+	//
+	// The renderer does not draw all of this yet (issues 87 and 90): it
+	// keeps a ^A for the fields after it, and it does not read a ^A@.
+	Font ScalableFont
 }
 
 // Fields returns the fields of a parsed label in source order. The index of a
-// field is what SetFieldData, DeleteField and InsertField take.
+// field is what SetFieldData, DeleteField and InsertField take. Each field
+// says what it is, where it is in the label's text and on the label, and what
+// font its text is drawn in.
 //
 // A command that sets printer state (^CF, ^BY, ^CI) between two fields is in
 // neither. One written inside a field, after its ^FO, is part of that field's
@@ -65,6 +179,14 @@ func (l *Label) Fields() []Field {
 	fields := make([]Field, len(l.parsed.fields))
 	for i, field := range l.parsed.fields {
 		fields[i].ZPL = l.parsed.text[field.start:field.end]
+		fields[i].Pos = field.start - l.parsed.partStart
+		fields[i].End = field.end - l.parsed.partStart
+		fields[i].X = field.x
+		fields[i].Y = field.y
+		fields[i].Typeset = field.typeset
+		fields[i].HasOrigin = field.hasOrigin
+		fields[i].Kind = field.kind
+		fields[i].Font = field.font
 		if !field.hasData {
 			continue
 		}
@@ -74,6 +196,9 @@ func (l *Label) Fields() []Field {
 		if field.hexIndicator != 0 {
 			fields[i].Data = decodeHexEscapes(fields[i].Data, field.hexIndicator)
 		}
+		fields[i].DataPos = field.dataStart - l.parsed.partStart
+		fields[i].DataEnd = field.dataEnd - l.parsed.partStart
+		fields[i].HexIndicator = field.hexIndicator
 	}
 	return fields
 }

@@ -170,7 +170,12 @@ func TestFields(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := mustParse(t, tt.src).Fields(); !slices.Equal(got, tt.want) {
+			got := mustParse(t, tt.src).Fields()
+			for i := range got {
+				// The other fields have their own tests.
+				got[i] = Field{ZPL: got[i].ZPL, Data: got[i].Data, HasData: got[i].HasData, CharacterSet: got[i].CharacterSet}
+			}
+			if !slices.Equal(got, tt.want) {
 				t.Errorf("fields\n got %#v\nwant %#v", got, tt.want)
 			}
 		})
@@ -178,6 +183,416 @@ func TestFields(t *testing.T) {
 
 	if fields := NewLabel().Fields(); len(fields) != 0 {
 		t.Errorf("built label fields: %#v", fields)
+	}
+}
+
+// checkFieldSpans fails the test unless Pos, End, DataPos and DataEnd of each
+// field of the label hold what they say in the label's ZPL.
+func checkFieldSpans(t *testing.T, label *Label) {
+	t.Helper()
+	text := label.ZPL()
+	previousEnd := 0
+	for i, field := range label.Fields() {
+		if field.Pos < previousEnd || field.Pos > field.End || field.End > len(text) || text[field.Pos:field.End] != field.ZPL {
+			t.Fatalf("field %d of %q: Pos %d End %d ZPL %q", i, text, field.Pos, field.End, field.ZPL)
+		}
+		if field.HasData {
+			if field.Pos > field.DataPos || field.DataPos > field.DataEnd || field.DataEnd > field.End {
+				t.Fatalf("field %d of %q: data Pos %d End %d, field Pos %d End %d", i, text, field.DataPos, field.DataEnd, field.Pos, field.End)
+			}
+			raw := text[field.DataPos:field.DataEnd]
+			got := raw
+			if field.HexIndicator != 0 {
+				got = decodeHexEscapes(raw, field.HexIndicator)
+			}
+			if got != field.Data {
+				t.Fatalf("field %d of %q: data %q from %q, want %q", i, text, got, raw, field.Data)
+			}
+		} else if field.DataPos != 0 || field.DataEnd != 0 || field.HexIndicator != 0 {
+			t.Fatalf("field %d of %q has no data and holds %#v", i, text, field)
+		}
+		previousEnd = field.End
+	}
+}
+
+// spanlessFields returns the label's fields with their spans checked and then
+// set to 0. An edit moves the fields after it, so the fields of a label
+// before and after an edit are compared without their spans.
+func spanlessFields(t *testing.T, label *Label) []Field {
+	t.Helper()
+	checkFieldSpans(t, label)
+	fields := label.Fields()
+	for i := range fields {
+		fields[i].Pos, fields[i].End, fields[i].DataPos, fields[i].DataEnd = 0, 0, 0, 0
+	}
+	return fields
+}
+
+func TestFieldSpans(t *testing.T) {
+	for _, label := range fixtureLabels(t) {
+		for _, parsed := range mustParseAll(t, label.zpl) {
+			checkFieldSpans(t, parsed)
+		}
+	}
+	for _, src := range roundTripInputs() {
+		for _, label := range mustParseAll(t, src) {
+			checkFieldSpans(t, label)
+		}
+	}
+
+	tests := []struct {
+		name string
+		src  string
+		want []Field
+	}{
+		{
+			name: "plain text",
+			src:  "^XA^FO0,0^FDA^FS^XZ",
+			want: []Field{{Pos: 3, End: 16, DataPos: 12, DataEnd: 13}},
+		},
+		{
+			name: "hex escape",
+			src:  "^XA^FO0,0^FH_^FD_41_42^FS^XZ",
+			want: []Field{{Pos: 3, End: 25, DataPos: 16, DataEnd: 22, HexIndicator: '_'}},
+		},
+		{
+			name: "named indicator",
+			src:  "^XA^FO0,0^FH#^FD#41^FS^XZ",
+			want: []Field{{Pos: 3, End: 22, DataPos: 16, DataEnd: 19, HexIndicator: '#'}},
+		},
+		{
+			name: "^FH that names no indicator",
+			src:  "^XA^FO0,0^FH^FD_41^FS^XZ",
+			want: []Field{{Pos: 3, End: 21, DataPos: 15, DataEnd: 18, HexIndicator: '_'}},
+		},
+		{
+			name: "^FH after the data",
+			src:  "^XA^FO0,0^FD_41^FH^FS^XZ",
+			want: []Field{{Pos: 3, End: 21, DataPos: 12, DataEnd: 15}},
+		},
+		{
+			name: "^FH in a field with no data",
+			src:  "^XA^FO0,0^FH^FS^FO0,20^FDA^FS^XZ",
+			want: []Field{
+				{Pos: 3, End: 15},
+				{Pos: 15, End: 29, DataPos: 25, DataEnd: 26},
+			},
+		},
+		{
+			name: "box",
+			src:  "^XA^FO0,0^GB10,10,2^FS^XZ",
+			want: []Field{{Pos: 3, End: 22}},
+		},
+		{
+			name: "text before ^XA and a line break after ^FS",
+			src:  "note^XA^FO0,0^FDA^FS\n^XZ",
+			want: []Field{{Pos: 7, End: 21, DataPos: 16, DataEnd: 17}},
+		},
+		{
+			name: "caret changed",
+			src:  "^XA^CC!!FO0,0!FDA!FS!XZ",
+			want: []Field{{Pos: 7, End: 20, DataPos: 16, DataEnd: 17}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			label := mustParse(t, tt.src)
+			got := label.Fields()
+			if len(got) != len(tt.want) {
+				t.Fatalf("fields %d, want %d", len(got), len(tt.want))
+			}
+			for i, field := range got {
+				want := tt.want[i]
+				if field.Pos != want.Pos || field.End != want.End || field.DataPos != want.DataPos || field.DataEnd != want.DataEnd || field.HexIndicator != want.HexIndicator {
+					t.Fatalf("field %d of %q: Pos %d End %d DataPos %d DataEnd %d indicator %q, want %d %d %d %d %q",
+						i, tt.src, field.Pos, field.End, field.DataPos, field.DataEnd, field.HexIndicator,
+						want.Pos, want.End, want.DataPos, want.DataEnd, want.HexIndicator)
+				}
+			}
+			checkFieldSpans(t, label)
+		})
+	}
+
+	t.Run("offsets count from the label", func(t *testing.T) {
+		labels := mustParseAll(t, "AA^XA^FO0,0^FDA^FS^XZ\n^XA^FO0,0^FDB^FS^XZBB")
+		if len(labels) != 2 {
+			t.Fatalf("labels %d", len(labels))
+		}
+		field := labels[1].Fields()[0]
+		if field.Pos != 3 || field.End != 16 || field.DataPos != 12 || field.DataEnd != 13 || field.HexIndicator != 0 {
+			t.Fatalf("second label %q field Pos %d End %d DataPos %d DataEnd %d", labels[1].ZPL(), field.Pos, field.End, field.DataPos, field.DataEnd)
+		}
+		checkFieldSpans(t, labels[0])
+		checkFieldSpans(t, labels[1])
+	})
+
+	t.Run("an edit moves the next field", func(t *testing.T) {
+		label := mustParse(t, "^XA^FO0,0^FDA^FS^FO0,10^FDB^FS^XZ")
+		before := label.Fields()[1].Pos
+		if err := label.SetFieldData(0, "longer text"); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := label.Fields()[1].Pos, before+len("longer text")-len("A"); got != want {
+			t.Fatalf("second field Pos %d, want %d", got, want)
+		}
+		checkFieldSpans(t, label)
+	})
+}
+
+func TestFieldKind(t *testing.T) {
+	tests := []struct {
+		name    string
+		src     string
+		want    []FieldKind
+		hasData []bool
+	}{
+		{name: "^FD", src: "^XA^FO0,0^FDA^FS^XZ", want: []FieldKind{FieldText}},
+		{name: "^FV", src: "^XA^FO0,0^FVA^FS^XZ", want: []FieldKind{FieldText}},
+		{name: "serial number", src: "^XA^FO0,0^A0N,30^SN001,1,Y^FS^XZ", want: []FieldKind{FieldText}, hasData: []bool{false}},
+		{name: "^BC", src: "^XA^FO0,0^BCN,80^FD1^FS^XZ", want: []FieldKind{FieldBarcode}},
+		{name: "barcode the parser does not model", src: "^XA^FO0,0^B3N,N,100^FD123^FS^XZ", want: []FieldKind{FieldBarcode}},
+		{name: "^BY and text", src: "^XA^FO0,0^BY3^FDa^FS^XZ", want: []FieldKind{FieldText}},
+		{name: "^BY and a barcode", src: "^XA^FO0,0^BY3^BCN,80^FD1^FS^XZ", want: []FieldKind{FieldBarcode}},
+		{name: "box", src: "^XA^FO0,0^GB10,10,2^FS^XZ", want: []FieldKind{FieldGraphic}},
+		{name: "graphic field", src: "^XA^FO0,0^GFA,1,1,1,FF^FS^XZ", want: []FieldKind{FieldGraphic}},
+		{name: "compressed binary graphic", src: "^XA^FO0,0^GFC,4,8,1,abcd^FS^XZ", want: []FieldKind{FieldGraphic}},
+		{name: "graphic symbol", src: "^XA^FO0,0^GSN,30,30^FDA^FS^XZ", want: []FieldKind{FieldGraphic}},
+		{name: "recall graphic", src: "^XA^XGR:LOGO.GRF,1,1^FS^XZ", want: []FieldKind{FieldGraphic}},
+		{name: "image move", src: "^XA^IMR:LOGO.GRF^FS^XZ", want: []FieldKind{FieldGraphic}},
+		{name: "image load", src: "^XA^ILR:FORM.GRF^FS^XZ", want: []FieldKind{FieldGraphic}},
+		{name: "box and data", src: "^XA^FO0,0^GB10,10,2^FDa^FS^XZ", want: []FieldKind{FieldGraphic}, hasData: []bool{true}},
+		{name: "box then barcode", src: "^XA^FO0,0^GB10,10,2^BCN,50^FD1^FS^XZ", want: []FieldKind{FieldBarcode}},
+		{name: "barcode then box", src: "^XA^FO0,0^BCN,50^GB10,10,2^FD1^FS^XZ", want: []FieldKind{FieldBarcode}},
+		{name: "RFID write", src: "^XA^RFW,H^FD1234^FS^XZ", want: []FieldKind{FieldRFID}},
+		{name: "RFID read", src: "^XA^RFR,H^FN1^FS^XZ", want: []FieldKind{FieldRFID}},
+		{name: "barcode then RFID", src: "^XA^FO0,0^BCN,50^RFW,H^FD1^FS^XZ", want: []FieldKind{FieldRFID}},
+		{name: "RFID then barcode", src: "^XA^FO0,0^RFW,H^BCN,50^FD1^FS^XZ", want: []FieldKind{FieldRFID}},
+		{name: "origin only", src: "^XA^FO10,10^FS^XZ", want: []FieldKind{FieldOther}},
+		{name: "field number", src: "^XA^FN1^FS^XZ", want: []FieldKind{FieldOther}},
+		{name: "font only", src: "^XA^A0N,30^FS^XZ", want: []FieldKind{FieldOther}},
+		{name: "lone caret", src: "^XA^FO0,0^^FDa^FS^XZ", want: []FieldKind{FieldText}},
+		{name: "kind does not carry over", src: "^XA^FO0,0^GB10,10,2^FS^FO0,20^FDA^FS^XZ", want: []FieldKind{FieldGraphic, FieldText}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fields := mustParse(t, tt.src).Fields()
+			got := make([]FieldKind, len(fields))
+			for i, field := range fields {
+				got[i] = field.Kind
+				if i < len(tt.hasData) && field.HasData != tt.hasData[i] {
+					t.Fatalf("field %d HasData %t, want %t", i, field.HasData, tt.hasData[i])
+				}
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Fatalf("kinds %v, want %v\n%#v", got, tt.want, fields)
+			}
+		})
+	}
+}
+
+func TestFieldKindString(t *testing.T) {
+	tests := []struct {
+		kind FieldKind
+		want string
+	}{
+		{FieldOther, "other"},
+		{FieldText, "text"},
+		{FieldGraphic, "graphic"},
+		{FieldBarcode, "barcode"},
+		{FieldRFID, "RFID"},
+		{FieldRFID + 1, "FieldKind(5)"},
+	}
+	for _, tt := range tests {
+		if got := tt.kind.String(); got != tt.want {
+			t.Errorf("FieldKind(%d).String() = %q, want %q", tt.kind, got, tt.want)
+		}
+	}
+}
+
+func TestFieldHasOrigin(t *testing.T) {
+	tests := []struct {
+		name      string
+		src       string
+		hasOrigin bool
+		typeset   bool
+		x, y      int
+	}{
+		{name: "^FO", src: "^XA^FO10,20^FS^XZ", hasOrigin: true, x: 10, y: 20},
+		{name: "^FT", src: "^XA^FT30,40^FS^XZ", hasOrigin: true, typeset: true, x: 30, y: 40},
+		{name: "justification", src: "^XA^FO10,20,1^FS^XZ", hasOrigin: true, x: 10, y: 20},
+		{name: "^FO leaves x out", src: "^XA^FO,20^FS^XZ", hasOrigin: true, y: 20},
+		{name: "^FO leaves both out", src: "^XA^FO^FS^XZ", hasOrigin: true},
+		{name: "^FT leaves x out", src: "^XA^FT,40^FS^XZ", typeset: true, y: 40},
+		{name: "^FT leaves y out", src: "^XA^FT30^FS^XZ", typeset: true, x: 30},
+		{name: "^FT leaves both out", src: "^XA^FT^FS^XZ", typeset: true},
+		{name: "^FT space for y", src: "^XA^FT30, ^FS^XZ", typeset: true, x: 30},
+		{name: "^FT space for x", src: "^XA^FT ,40^FS^XZ", typeset: true, y: 40},
+		{name: "^FT spaces around the numbers", src: "^XA^FT 30, 40^FS^XZ", hasOrigin: true, typeset: true, x: 30, y: 40},
+		{name: "^FO then ^FT", src: "^XA^FO1,2^FT3,4^FS^XZ", hasOrigin: true, typeset: true, x: 3, y: 4},
+		{name: "^FT then ^FO", src: "^XA^FT3,4^FO1,2^FS^XZ", hasOrigin: true, x: 1, y: 2},
+		{name: "no origin command", src: "^XA^FDB^FS^XZ"},
+		{name: "^FM", src: "^XA^FM10,10,10,200^B7N,5^FDABC^FS^XZ"},
+		{name: "label home is not added", src: "^XA^LH100,100^FO10,20^FS^XZ", hasOrigin: true, x: 10, y: 20},
+		{name: "line break in ^FO", src: "^XA^FO10,\r\n20^FS^XZ", hasOrigin: true, x: 10, y: 20},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			field := mustParse(t, tt.src).Fields()[0]
+			if field.HasOrigin != tt.hasOrigin || field.Typeset != tt.typeset || field.X != tt.x || field.Y != tt.y {
+				t.Fatalf("origin has %t typeset %t x %d y %d, want %t %t %d %d", field.HasOrigin, field.Typeset, field.X, field.Y, tt.hasOrigin, tt.typeset, tt.x, tt.y)
+			}
+		})
+	}
+
+	t.Run("a field does not take the one before it", func(t *testing.T) {
+		fields := mustParse(t, "^XA^FO10,20^FDA^FS^FDB^FS^XZ").Fields()
+		if len(fields) != 2 || fields[1].HasOrigin || fields[1].Typeset || fields[1].X != 0 || fields[1].Y != 0 {
+			t.Fatalf("second field %#v", fields)
+		}
+	})
+}
+
+func TestFieldFont(t *testing.T) {
+	tests := []struct {
+		name string
+		src  string
+		want []ScalableFont
+	}{
+		{"no font command", "^XA^FO0,0^FDA^FS^XZ", []ScalableFont{{Font0, OrientationNormal, 30, 0}}},
+
+		{"^A", "^XA^FO0,0^A0R,40,50^FDA^FS^XZ", []ScalableFont{{Font0, OrientationRotated90, 40, 50}}},
+		{"^A names no size", "^XA^CF0,60^FO0,0^A0N^FDA^FS^XZ", []ScalableFont{{Font0, OrientationNormal, 0, 0}}},
+		{"^A names sizes of 0", "^XA^FO0,0^AFN,0,0^FDA^FS^XZ", []ScalableFont{{FontF, OrientationNormal, 0, 0}}},
+		{"^A names only a height", "^XA^FO0,0^AEN,56^FDA^FS^XZ", []ScalableFont{{FontE, OrientationNormal, 56, 0}}},
+		{"^A names only a width", "^XA^FO0,0^A0N,,40^FDA^FS^XZ", []ScalableFont{{Font0, OrientationNormal, 0, 40}}},
+		{"indented ^A with no parameter", "^XA\n  ^FWR\n  ^FO0,0\n  ^A0\n  ^FDA^FS\n^XZ", []ScalableFont{{Font0, OrientationRotated90, 0, 0}}},
+		{"the last ^A of a field", "^XA^FO0,0^A0N,20^A0N,50^FDa^FS^XZ", []ScalableFont{{Font0, OrientationNormal, 50, 0}}},
+		{"^A after the text", "^XA^FO0,0^FDa^A0N,50^FS^XZ", []ScalableFont{{Font0, OrientationNormal, 30, 0}}},
+		{"^A applies to its own field", "^XA^CF0,60^FO0,0^A0N,20,20^FDA^FS^FO0,40^FDB^FS^XZ", []ScalableFont{{Font0, OrientationNormal, 20, 20}, {Font0, OrientationNormal, 60, 0}}},
+		{"^A with no font letter", "^XA^CFD,40^FO0,0^A,50,50^FDa^FS^XZ", []ScalableFont{{FontD, OrientationNormal, 50, 50}}},
+		{"^A@", "^XA^CF0,40^FO0,0^A@R,50,50,E:F.TTF^FDa^FS^XZ", []ScalableFont{{'@', OrientationRotated90, 50, 50}}},
+
+		{"^CF", "^XA^CFB,20,10^FO0,0^FDA^FS^XZ", []ScalableFont{{FontB, OrientationNormal, 20, 10}}},
+		{"^CF with a lower-case letter", "^XA^CFd,36,20^FO0,0^FDA^FS^XZ", []ScalableFont{{FontD, OrientationNormal, 36, 20}}},
+		{"indented ^CF, ^FW and ^TB with no parameter", "^XA\n  ^CFB,40,20\n  ^FWR\n  ^CF\n  ^FW\n  ^FO0,0\n  ^TB\n  ^FDA^FS\n^XZ", []ScalableFont{{FontB, OrientationRotated90, 40, 20}}},
+		{"^CF inside a field", "^XA^FO0,0^CF0,50^FDa^FS^XZ", []ScalableFont{{Font0, OrientationNormal, 50, 0}}},
+		{"^CF names only a font", "^XA^CF0,60,40^CFD^FO0,0^FDA^FS^XZ", []ScalableFont{{FontD, OrientationNormal, 60, 40}}},
+		{"^CF names only a size", "^XA^CFB,40^CF,20^FO0,0^FDA^FS^XZ", []ScalableFont{{FontB, OrientationNormal, 20, 0}}},
+		{"^CF names only a height", "^XA^CF0,60,40^CF0,50^FO0,0^FDA^FS^XZ", []ScalableFont{{Font0, OrientationNormal, 50, 0}}},
+		{"^CF names only a width", "^XA^CF0,,60^FO0,0^FDA^FS^XZ", []ScalableFont{{Font0, OrientationNormal, 0, 60}}},
+		{"^CF names sizes of 0", "^XA^CF,0,0,0^FO0,0^FDA^FS^XZ", []ScalableFont{{Font0, OrientationNormal, 0, 0}}},
+
+		{"^FW", "^XA^FWR^FO0,0^FDA^FS^XZ", []ScalableFont{{Font0, OrientationRotated90, 30, 0}}},
+		{"^FW and ^CF", "^XA^FWR^CF0,40^FO0,0^FDA^FS^XZ", []ScalableFont{{Font0, OrientationRotated90, 40, 0}}},
+		{"^FW names no rotation", "^XA^FWR^FW,1^FO0,0^FDA^FS^XZ", []ScalableFont{{Font0, OrientationRotated90, 30, 0}}},
+		{"^FW and ^A with no orientation", "^XA^FWR^FO0,0^A0,40^FDA^FS^XZ", []ScalableFont{{Font0, OrientationRotated90, 40, 0}}},
+		{"^A names its orientation", "^XA^FWR^FO0,0^A0N,40^FDA^FS^XZ", []ScalableFont{{Font0, OrientationNormal, 40, 0}}},
+		{"^FWB and ^A0I", "^XA^FWB^FO0,0^A0I,40^FDA^FS^XZ", []ScalableFont{{Font0, OrientationRotated180, 40, 0}}},
+		{"lower-case rotation letters", "^XA^FWb^FO0,0^FDA^FS^FO0,20^A0r,40^FDB^FS^FO0,40^A0N,32^TBi,200,80^FDC^FS^XZ", []ScalableFont{{Font0, OrientationRotated270, 30, 0}, {Font0, OrientationRotated90, 40, 0}, {Font0, OrientationRotated180, 32, 0}}},
+		{"^FW inside a field stays", "^XA^FO0,0^A0,30^FWR^FDa^FS^FO0,20^FDb^FS^XZ", []ScalableFont{{Font0, OrientationRotated90, 30, 0}, {Font0, OrientationRotated90, 30, 0}}},
+
+		{"^TB names a rotation", "^XA^FO0,0^A0N,32^TBR,200,80^FDa^FS^FO0,90^FDb^FS^XZ", []ScalableFont{{Font0, OrientationRotated90, 32, 0}, {Font0, OrientationNormal, 30, 0}}},
+		{"^TB names no rotation", "^XA^FO0,0^A0B,32^TB,200,80^FDa^FS^XZ", []ScalableFont{{Font0, OrientationRotated270, 32, 0}}},
+		{"the last ^TB of a field", "^XA^FO0,0^A0N,32^TBR,200,80^TB,200,80^FVA^XZ", []ScalableFont{{Font0, OrientationNormal, 32, 0}}},
+
+		{"^SN", "^XA^FO0,0^A0R,40^SN001,1,Y^FS^XZ", []ScalableFont{{Font0, OrientationRotated90, 40, 0}}},
+		{"barcode", "^XA^FO0,0^BCN,80^FD12345^FS^XZ", []ScalableFont{{Font0, OrientationNormal, 30, 0}}},
+		{"no text", "^XA^FO0,0^A0N,30^FS^FO0,0^GB10,10,2^FS^XZ", []ScalableFont{{}, {}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fields := mustParse(t, tt.src).Fields()
+			got := make([]ScalableFont, len(fields))
+			for i, field := range fields {
+				got[i] = field.Font
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Fatalf("fonts %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+
+	t.Run("the second label starts again", func(t *testing.T) {
+		labels := mustParseAll(t, "^XA^CF0,60^FWR^FO0,0^FDa^FS^XZ^XA^FO0,0^FDb^FS^XZ")
+		if len(labels) != 2 || len(labels[1].Fields()) != 1 {
+			t.Fatalf("labels %d", len(labels))
+		}
+		if got, want := labels[1].Fields()[0].Font, (ScalableFont{Font0, OrientationNormal, 30, 0}); got != want {
+			t.Fatalf("font %+v, want %+v", got, want)
+		}
+	})
+}
+
+// An edit keeps the default font of the fields after it. DeleteField leaves
+// the ^CF and the ^FW that were written inside the deleted field, and a field
+// that InsertField adds has the default font in force where it goes.
+func TestFieldFontAfterEdit(t *testing.T) {
+	label := mustParse(t, "^XA^FO10,20^CF0,52^FWR^FDA^FS^FO30,40^FDB^XZ")
+	want := ScalableFont{Font0, OrientationRotated90, 52, 0}
+
+	if err := label.DeleteField(0); err != nil {
+		t.Fatal(err)
+	}
+	fields := spanlessFields(t, label)
+	if len(fields) != 1 || fields[0].Data != "B" || fields[0].Font != want {
+		t.Fatalf("after DeleteField(0), %q has the fields %+v", label.ZPL(), fields)
+	}
+
+	if err := label.InsertField(0, NewFieldOrigin(1, 2), NewFieldData("Added")); err != nil {
+		t.Fatal(err)
+	}
+	fields = spanlessFields(t, label)
+	if len(fields) != 2 || fields[0].Data != "Added" || fields[0].Font != want || fields[1].Font != want {
+		t.Fatalf("after InsertField(0), %q has the fields %+v", label.ZPL(), fields)
+	}
+}
+
+// A caller lists the fields, finds a block of text by where it is, changes
+// its data, and checks that every other field is as it was.
+func TestFieldInventoryEdit(t *testing.T) {
+	label := mustParse(t, `^XA
+^CF0,28
+^FO20,20^GB760,3,3^FS
+^FT26,60^A0N,32,0^FDJane Roe^FS
+^FT26,92^A0N,32,0^FD12 Elm St^FS
+^FT26,124^A0N,32,0^FDSpringfield IL 62701^FS
+^FO400,60^FDSHIP TO:^FS
+^FO26,200^BCN,80^FD9400100000000000000000^FS
+^FO600,200^BQN,2,4^FDMA,https://example.com^FS
+^XZ`)
+	before := label.Fields()
+	column := make([]int, 0, len(before))
+	for i, field := range before {
+		if field.Kind == FieldText && field.HasOrigin && field.Typeset && field.X == 26 {
+			column = append(column, i)
+		}
+	}
+	if !slices.Equal(column, []int{1, 2, 3}) {
+		t.Fatalf("the text fields at x 26 are %v, want fields 1, 2 and 3", column)
+	}
+	if got, want := before[1].Font, (ScalableFont{Font0, OrientationNormal, 32, 0}); got != want {
+		t.Fatalf("the font of field 1 is %+v, want %+v", got, want)
+	}
+	if got, want := before[4].Font, (ScalableFont{Font0, OrientationNormal, 28, 0}); got != want {
+		t.Fatalf("the font of field 4, which has no ^A, is %+v, want %+v", got, want)
+	}
+
+	lines := []string{"Ada Lovelace", "1 Code Ln", "London"}
+	for n, i := range column {
+		if err := label.SetFieldData(i, lines[n]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, field := range label.Fields() {
+		if n := slices.Index(column, i); n >= 0 {
+			if field.Data != lines[n] {
+				t.Errorf("field %d holds %q, want %q", i, field.Data, lines[n])
+			}
+			continue
+		}
+		if field.ZPL != before[i].ZPL || field.Kind != before[i].Kind {
+			t.Errorf("field %d is now the %s field %q: it was the %s field %q", i, field.Kind, field.ZPL, before[i].Kind, before[i].ZPL)
+		}
 	}
 }
 
@@ -600,7 +1015,12 @@ func TestDeleteFieldBetweenCommentAndControlCommand(t *testing.T) {
 	if got := label.ZPL(); got != "^XA^FX heading~CC!!FO0,10!FDB!FS!XZ" {
 		t.Fatalf("ZPL %q", got)
 	}
-	want := []Field{{ZPL: "!FO0,10!FDB!FS", Data: "B", HasData: true, CharacterSet: 28}}
+	want := []Field{{
+		ZPL: "!FO0,10!FDB!FS", Pos: 18, End: 32, Kind: FieldText,
+		Y: 10, HasOrigin: true,
+		Data: "B", HasData: true, DataPos: 28, DataEnd: 29, CharacterSet: 28,
+		Font: ScalableFont{Font0, OrientationNormal, 30, 0},
+	}}
 	if got := label.Fields(); !slices.Equal(got, want) {
 		t.Errorf("fields\n got %#v\nwant %#v", got, want)
 	}
@@ -908,7 +1328,7 @@ func FuzzEditFields(f *testing.F) {
 		// Each edit starts from its own parse of the labels.
 		labels, forDelete, forInsert := mustParseAll(t, src), mustParseAll(t, src), mustParseAll(t, src)
 		for n, label := range labels {
-			before, part := label.Fields(), label.ZPL()
+			before, part := spanlessFields(t, label), label.ZPL()
 			if index < 0 || index > len(before) {
 				continue
 			}
@@ -920,7 +1340,7 @@ func FuzzEditFields(f *testing.F) {
 					}
 				} else {
 					// The field's own text changes with its data.
-					want, after := slices.Clone(before), label.Fields()
+					want, after := slices.Clone(before), spanlessFields(t, label)
 					want[index].Data = data
 					if len(after) == len(want) {
 						want[index].ZPL = after[index].ZPL
@@ -936,7 +1356,7 @@ func FuzzEditFields(f *testing.F) {
 				}
 				// White space left behind can become the end of the line of
 				// the field before. Every other field keeps its exact text.
-				want, after := slices.Delete(slices.Clone(before), index, index+1), label.Fields()
+				want, after := slices.Delete(slices.Clone(before), index, index+1), spanlessFields(t, label)
 				if index > 0 && len(after) == len(want) {
 					if grown, ok := strings.CutPrefix(after[index-1].ZPL, want[index-1].ZPL); ok && strings.Trim(grown, " \t\r\n") == "" {
 						want[index-1].ZPL = after[index-1].ZPL
@@ -954,7 +1374,7 @@ func FuzzEditFields(f *testing.F) {
 				}
 				continue
 			}
-			after := label.Fields()
+			after := spanlessFields(t, label)
 			if len(after) != len(before)+1 || !slices.Equal(slices.Delete(slices.Clone(after), index, index+1), before) {
 				t.Fatalf("InsertField(%d, %q) on %q left %q", index, data, part, label.ZPL())
 			}

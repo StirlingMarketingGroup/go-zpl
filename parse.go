@@ -53,7 +53,8 @@ func Parse(zpl string) (*Label, error) {
 }
 
 // ParseAll reads every ^XA...^XZ block that prints, in order. A block prints
-// when it holds something this package draws. The other blocks, such as a
+// when it holds a graphic, field data that is not empty, or a barcode with
+// data: see [Label.HasDrawableContent]. The other blocks, such as a
 // setup-only block, are skipped. A final block missing its ^XZ is kept.
 // ParseAll leaves out a command it does not know, and reports no error for
 // it.
@@ -1079,9 +1080,9 @@ func (p *parser) parseGraphicField(cmd sourceCommand) {
 	data := cmd.text[dataAt:]
 
 	switch header.format {
-	case GraphicFieldBinary:
-		// Binary format: exactly dataBytes of raw binary data. What follows
-		// them, up to the next command, is not data.
+	case GraphicFieldBinary, GraphicFieldCompressed:
+		// Binary format, compressed or not: exactly dataBytes of raw data.
+		// What follows them, up to the next command, is not data.
 		if header.dataBytes <= 0 {
 			return
 		}
@@ -1090,7 +1091,13 @@ func (p *parser) parseGraphicField(cmd sourceCommand) {
 		}
 
 		if data != "" {
-			gf := NewGraphicFieldBinary(header.bytesPerRow, []byte(data))
+			gf := &GraphicField{
+				Format:      header.format,
+				DataBytes:   len(data),
+				TotalBytes:  len(data),
+				BytesPerRow: header.bytesPerRow,
+				BinaryData:  []byte(data),
+			}
 			if header.totalBytes > 0 {
 				gf.TotalBytes = header.totalBytes
 			}

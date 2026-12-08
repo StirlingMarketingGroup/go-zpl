@@ -148,3 +148,35 @@ func TestGraphicSymbol(t *testing.T) {
 		})
 	}
 }
+
+func TestGraphicFieldWritesItsData(t *testing.T) {
+	tests := []struct {
+		name    string
+		field   *GraphicField
+		wantZPL string
+	}{
+		{
+			name:    "ASCII",
+			field:   NewGraphicFieldASCII(1, "FF00"),
+			wantZPL: "^GFA,2,2,1,FF00",
+		},
+		{
+			name:    "binary",
+			field:   NewGraphicFieldBinary(1, []byte{'^', '~', 0xff}),
+			wantZPL: "^GFB,3,3,1,^~\xff",
+		},
+		{
+			name:    "compressed binary",
+			field:   &GraphicField{Format: GraphicFieldCompressed, DataBytes: 3, TotalBytes: 8, BytesPerRow: 1, BinaryData: []byte{'^', '~', 0xff}},
+			wantZPL: "^GFC,3,8,1,^~\xff",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.field.ZPL(); got != tt.wantZPL {
+				t.Errorf("ZPL() = %q, want %q", got, tt.wantZPL)
+			}
+		})
+	}
+}

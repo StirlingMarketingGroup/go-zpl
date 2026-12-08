@@ -138,6 +138,28 @@ func TestParseWithoutPrintableBlock(t *testing.T) {
 	}
 }
 
+// A block whose only field is a compressed binary graphic prints, so
+// ParseAll returns it as a label of its own.
+func TestParseAllReturnsCompressedGraphicLabel(t *testing.T) {
+	src := "^XA^FO0,0^GFC,4,8,1,A^~B^FS^XZ^XA^FO0,0^FDX^FS^XZ"
+	labels := mustParseAll(t, src)
+	if len(labels) != 2 {
+		t.Fatalf("labels: %d", len(labels))
+	}
+	if got := labels[0].ZPL(); got != "^XA^FO0,0^GFC,4,8,1,A^~B^FS^XZ" {
+		t.Fatalf("first %q", got)
+	}
+	if got := labels[1].ZPL(); got != "^XA^FO0,0^FDX^FS^XZ" {
+		t.Fatalf("second %q", got)
+	}
+
+	// A label that generates its ZPL from its commands still writes the graphic.
+	labels[0].Add(NewComment("x"))
+	if got := labels[0].ZPL(); !strings.Contains(got, "^GFC,4,8,1,A^~B") {
+		t.Errorf("generated %q", got)
+	}
+}
+
 // A ^FH stays in force past another command, until the field's data.
 func TestFieldHexStaysInForce(t *testing.T) {
 	label := mustParse(t, "^XA^BC^FH_^BY2^FD_41^FS^XZ")
@@ -292,7 +314,13 @@ func TestParseGraphicField(t *testing.T) {
 			src:  "^XA^GFB,2,2,1,AB\n^FS^XZ",
 			want: &GraphicField{Format: GraphicFieldBinary, DataBytes: 2, TotalBytes: 2, BytesPerRow: 1, BinaryData: []byte("AB")},
 		},
+		{
+			name: "compressed binary data is kept as it was sent",
+			src:  "^XA^GFC,4,8,1,A^~\xff\n^FS^XZ",
+			want: &GraphicField{Format: GraphicFieldCompressed, DataBytes: 4, TotalBytes: 8, BytesPerRow: 1, BinaryData: []byte{'A', '^', '~', 0xff}},
+		},
 		{name: "binary with a count of zero", src: "^XA^GFB,0,2,1,^FS^FO0,0^FDx^FS^XZ"},
+		{name: "compressed binary with a count of zero", src: "^XA^GFC,0,8,1,^FS^FO0,0^FDx^FS^XZ"},
 		{name: "no data", src: "^XA^GFA,2,2,1,^FS^FO0,0^FDx^FS^XZ"},
 		{name: "data that expands to nothing", src: "^XA^GFA,2,2,1,G^FS^FO0,0^FDx^FS^XZ"},
 	}

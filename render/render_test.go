@@ -1068,3 +1068,17 @@ func TestFieldLeavesNextFieldAlone(t *testing.T) {
 		})
 	}
 }
+
+// Zebra has not published the compression of a ^GFC graphic, so a render
+// leaves the graphic out and draws the rest of the label (issue 86).
+func TestCompressedGraphicIsLeftOut(t *testing.T) {
+	const box = "^FO50,50^GB100,100,4^FS"
+	want := renderLabel(t, "^XA"+box+"^XZ")
+	if countBlackPixels(want) == 0 {
+		t.Fatal("the box alone draws nothing")
+	}
+	got := renderLabel(t, "^XA^FO10,10^GFC,4,4,1,\xff\xff\xff\xff^FS"+box+"^XZ")
+	if !imagesEqual(got, want) {
+		t.Error("a label with a ^GFC graphic draws differently from the same label without it")
+	}
+}

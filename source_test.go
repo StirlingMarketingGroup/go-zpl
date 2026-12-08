@@ -736,6 +736,7 @@ func TestInsertFieldReadsBack(t *testing.T) {
 		{name: "ellipse", field: NewGraphicEllipse(10, 20, 3)},
 		{name: "ASCII graphic", field: NewGraphicFieldASCII(1, "FF00")},
 		{name: "binary graphic", field: NewGraphicFieldBinary(1, []byte{'^', '~', 0xff})},
+		{name: "compressed binary graphic", field: &GraphicField{Format: GraphicFieldCompressed, DataBytes: 3, TotalBytes: 8, BytesPerRow: 1, BinaryData: []byte{'^', '~', 0xff}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -746,6 +747,10 @@ func TestInsertFieldReadsBack(t *testing.T) {
 			fields := label.Fields()
 			if len(fields) != 2 || fields[0].Data != tt.wantData || fields[1].Data != "next" {
 				t.Fatalf("fields after the insert: %#v", fields)
+			}
+			// The label holds the field as its command wrote it, byte for byte.
+			if want := "^FO5,5" + tt.field.ZPL(); !strings.HasPrefix(fields[0].ZPL, want) {
+				t.Fatalf("inserted field %q, want it to start with %q", fields[0].ZPL, want)
 			}
 			if err := label.DeleteField(0); err != nil {
 				t.Fatal(err)

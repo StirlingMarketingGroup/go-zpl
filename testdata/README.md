@@ -42,6 +42,17 @@ The crosses touch the barcodes, and a reader takes a cross beside a symbol for p
 - `^BX`, `^BO`, `^BQ`, `^B7`, `^BD2` - 2D barcodes at `^FT`
 - `^BY` - Module widths 1, 2 and 3
 
+### visual/ft_shapes/label.zpl
+
+A test label of shapes at a field origin and at a typeset point. Every number on it is made up. A 1-dot cross marks the field origin (`^FO`) or the typeset point (`^FT`) of each field, so a scan shows which corner of each shape the printer puts there. Every field sits between dots 100 and 1010 down the label, clear of the UPS stock's preprinted notice and of the label's last inch.
+
+`scan.png` is the label printed on a UPS ZP230d at 203 dpi, scanned at 600 dpi and scaled to 203 dpi. The stock's notice runs upside down along its top edge, above the fields. The scan shows that `^FT` puts a field's last row on the point's row, that z 1 puts its right edge on the point's left edge, and that `^GD` R leans as "/". Its circles and ellipses are the evidence of #124.
+
+**Features demonstrated:**
+- `^GB`, `^GC`, `^GD` (both leans), `^GE`, `^GF` - Each shape at `^FO` and at `^FT`, and a line drawn as a box with no height (`^GB120,0,3`) at each
+- `^FO` and `^FT` with z 1 - A box, a circle, a diagonal, an ellipse, a graphic and a Code 128, right justified
+- `^FW` - A box and a graphic at `^FT` under `^FWR`, which does not turn a shape
+
 ## Adding New Test Data
 
 When adding new ZPL samples:

@@ -94,9 +94,9 @@ func (g *GraphicCircle) WriteTo(w io.Writer) (int64, error) {
 type DiagonalOrientation rune
 
 const (
-	// DiagonalRightLeaning draws from upper-left to lower-right.
+	// DiagonalRightLeaning draws from lower-left to upper-right, as "/".
 	DiagonalRightLeaning DiagonalOrientation = 'R'
-	// DiagonalLeftLeaning draws from lower-left to upper-right.
+	// DiagonalLeftLeaning draws from upper-left to lower-right, as "\".
 	DiagonalLeftLeaning DiagonalOrientation = 'L'
 )
 

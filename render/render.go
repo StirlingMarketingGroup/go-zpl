@@ -54,8 +54,8 @@
 //     (issue 121).
 //   - A QR code (^BQ) with manual data input or mixed mode is drawn with its
 //     switch characters as data (issue 80).
-//   - A QR code at a ^FT is drawn with its base on the point. A Zebra
-//     printed one 5.7 dots higher (issue 122).
+//   - A QR code at a ^FT is drawn with its last row on the point's row. A
+//     Zebra printed one 6.2 dots higher (issue 122).
 //   - A compressed binary graphic (^GFC) is not drawn: Zebra has not
 //     published its compression (issue 86). Neither is a graphic recalled
 //     with ^XG or ^IM (issue 48).
@@ -63,6 +63,9 @@
 //     leaves a count or its bytes per row out is drawn. Zebra's guide says a
 //     printer drops a graphic whose CRC does not match, and ignores a ^GF
 //     that leaves one of the three out (issue 103).
+//   - A circle (^GC) and an ellipse (^GE) are drawn up to 9 dots off a Zebra
+//     print near their top and bottom, and a filled ellipse has a white line
+//     across its middle (issue 124).
 //   - Only font 0 is drawn with shapes traced from Zebra prints. Fonts A to
 //     E are drawn with stand-in typefaces, and every other font with font
 //     0's typeface (issue 49).
@@ -76,9 +79,6 @@
 //     (issue 69).
 //   - A ^FT that leaves a coordinate out is drawn with that coordinate at 0,
 //     not after the field before it (issue 88).
-//   - ^FT places only text and barcodes. A box and a graphic under ^FT are
-//     drawn from that point down, as under ^FO: a Zebra prints them above
-//     it (issue 104).
 //   - ^MU is not read: a label written in inches or millimetres is drawn as
 //     if its numbers were dots (issue 91).
 //   - Text is read as code page 850 under ^CI0 to ^CI13, as Windows-1252
@@ -826,15 +826,16 @@ func breakWordToWidth(word string, maxWidth int, measure func(string) int) []str
 	return parts
 }
 
-// drawBox renders a graphic box at the current position.
+// drawBox renders a graphic box at the field's position.
 func (c *canvas) drawBox(box *zpl.GraphicBox) {
-	x := c.curX
-	y := c.curY
 	// A box is never narrower or shorter than its border: ^GB812,1,8 is a
 	// line 8 dots thick, and a width or height of 0 is a line of the border's thickness.
 	t := box.Thickness
 	w := max(box.Width, t)
 	h := max(box.Height, t)
+	at := c.fieldTurn(image.Rect(0, 0, w, h), zpl.OrientationNormal).offset
+	x := at.X
+	y := at.Y
 	isWhite := box.Color == zpl.LineColorWhite
 
 	// For filled boxes (thickness >= min dimension / 2)
@@ -902,10 +903,11 @@ func (c *canvas) setPixel(px, py int, isWhite bool) {
 	}
 }
 
-// drawCircle renders a graphic circle at the current position.
+// drawCircle renders a graphic circle at the field's position.
 func (c *canvas) drawCircle(circle *zpl.GraphicCircle) {
-	cx := c.curX + circle.Diameter/2
-	cy := c.curY + circle.Diameter/2
+	at := c.fieldTurn(image.Rect(0, 0, circle.Diameter, circle.Diameter), zpl.OrientationNormal).offset
+	cx := at.X + circle.Diameter/2
+	cy := at.Y + circle.Diameter/2
 	r := circle.Diameter / 2
 	t := circle.Thickness
 	isWhite := circle.Color == zpl.LineColorWhite
@@ -926,37 +928,37 @@ func (c *canvas) drawCircle(circle *zpl.GraphicCircle) {
 	}
 }
 
-// drawDiagonalLine renders a diagonal line at the current position.
+// drawDiagonalLine renders a diagonal line at the field's position.
 func (c *canvas) drawDiagonalLine(line *zpl.GraphicDiagonalLine) {
-	x := c.curX
-	y := c.curY
 	w := line.Width
 	h := line.Height
+	at := c.fieldTurn(image.Rect(0, 0, w, h), zpl.OrientationNormal).offset
 	t := line.Thickness
 	isWhite := line.Color == zpl.LineColorWhite
 	isRight := line.Orientation == zpl.DiagonalRightLeaning
 
-	// Use Bresenham-style line drawing with thickness
-	for dy := 0; dy < h; dy++ {
-		// Calculate x position along the diagonal
-		var lineX int
+	// A Zebra prints each row of the line t dots wide, from where the row
+	// starts to the right. R leans right, as "/": its top row starts at w-1,
+	// and each row down starts w/h dots further left. L leans left, as "\":
+	// its top row starts at 1, and each row down starts w/h dots further
+	// right. A print of ^GD64,40,4 shows these starts and widths in every row.
+	for dy := range h {
+		along := (dy*w + h/2) / h // dy*w/h, rounded
+		start := 1 + along
 		if isRight {
-			lineX = dy * w / h
-		} else {
-			lineX = w - 1 - dy*w/h
+			start = w - 1 - along
 		}
-
-		// Draw thickness perpendicular to line direction
-		for dt := -t / 2; dt <= t/2; dt++ {
-			c.setPixel(x+lineX+dt, y+dy, isWhite)
+		for dx := range t {
+			c.setPixel(at.X+start+dx, at.Y+dy, isWhite)
 		}
 	}
 }
 
-// drawEllipse renders an ellipse at the current position.
+// drawEllipse renders an ellipse at the field's position.
 func (c *canvas) drawEllipse(ellipse *zpl.GraphicEllipse) {
-	cx := c.curX + ellipse.Width/2
-	cy := c.curY + ellipse.Height/2
+	at := c.fieldTurn(image.Rect(0, 0, ellipse.Width, ellipse.Height), zpl.OrientationNormal).offset
+	cx := at.X + ellipse.Width/2
+	cy := at.Y + ellipse.Height/2
 	rx := ellipse.Width / 2
 	ry := ellipse.Height / 2
 	t := ellipse.Thickness
@@ -983,21 +985,31 @@ func (c *canvas) drawEllipse(ellipse *zpl.GraphicEllipse) {
 	}
 }
 
-// drawGraphicField renders a bitmap graphic field at the current position. A
+// drawGraphicField renders a bitmap graphic field at the field's position. A
 // compressed binary graphic (^GFC) draws nothing: Zebra has not published
 // its compression (issue 86).
 func (c *canvas) drawGraphicField(gf *zpl.GraphicField) {
+	bitmap := gf.Bitmap()
 	// Bitmap's rows are one byte when BytesPerRow is 0 or less.
 	rowBytes := max(gf.BytesPerRow, 1)
+	// The image area is the graphic's count of bytes, in whole rows: a last
+	// row that is not full counts. A graphic that sets no count is the bytes
+	// it holds.
+	n := max(gf.TotalBytes, len(bitmap))
+	rows := n / rowBytes
+	if n%rowBytes != 0 {
+		rows++
+	}
+	at := c.fieldTurn(image.Rect(0, 0, 8*rowBytes, rows), zpl.OrientationNormal).offset
 	// The bytes of a row from this column on are past the label's right edge.
 	// The sum is in int64 so that it cannot overflow a 32-bit int.
-	offLabel := (int64(c.img.Bounds().Max.X) - int64(c.curX) + 7) / 8
-	for i, b := range gf.Bitmap() {
+	offLabel := (int64(c.img.Bounds().Max.X) - int64(at.X) + 7) / 8
+	for i, b := range bitmap {
 		column := i % rowBytes
 		if int64(column) >= offLabel {
 			continue
 		}
-		x, y := c.curX+8*column, c.curY+i/rowBytes
+		x, y := at.X+8*column, at.Y+i/rowBytes
 		for bit := range 8 {
 			if b&(0x80>>bit) != 0 {
 				c.setPixel(x+bit, y, false)

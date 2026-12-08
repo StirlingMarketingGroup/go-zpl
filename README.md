@@ -300,15 +300,15 @@ The renderer does not draw every command below yet. The known gaps:
 - Code 128 modes U and D are drawn as mode N ([#68](https://github.com/StirlingMarketingGroup/go-zpl/issues/68)).
 - A Code 128's interpretation line is sized by the bar height, not by the module width, and a `^A` before the `^BC` does not change its font ([#121](https://github.com/StirlingMarketingGroup/go-zpl/issues/121)).
 - A QR code (`^BQ`) with manual data input or mixed mode is drawn with its switch characters as data ([#80](https://github.com/StirlingMarketingGroup/go-zpl/issues/80)).
-- A QR code at a `^FT` is drawn with its base on the point. A Zebra printed one 5.7 dots higher ([#122](https://github.com/StirlingMarketingGroup/go-zpl/issues/122)).
+- A QR code at a `^FT` is drawn with its last row on the point's row. A Zebra printed one 6.2 dots higher ([#122](https://github.com/StirlingMarketingGroup/go-zpl/issues/122)).
 - A compressed binary graphic (`^GFC`) is not drawn: Zebra has not published its compression ([#86](https://github.com/StirlingMarketingGroup/go-zpl/issues/86)). Neither is a graphic recalled with `^XG` or `^IM` ([#48](https://github.com/StirlingMarketingGroup/go-zpl/issues/48)).
 - A `:B64:` or `:Z64:` graphic is drawn whatever its CRC, and a `^GF` that leaves a count or its bytes per row out is drawn. Zebra's guide says a printer drops a graphic whose CRC does not match, and ignores a `^GF` that leaves one of the three out ([#103](https://github.com/StirlingMarketingGroup/go-zpl/issues/103)).
+- A circle (`^GC`) and an ellipse (`^GE`) are drawn up to 9 dots off a Zebra print near their top and bottom, and a filled ellipse has a white line across its middle ([#124](https://github.com/StirlingMarketingGroup/go-zpl/issues/124)).
 - Only font 0 is drawn with shapes traced from Zebra prints. Fonts A to E are drawn with stand-in typefaces, and every other font with font 0's typeface ([#49](https://github.com/StirlingMarketingGroup/go-zpl/issues/49)).
 - A `^A@`, which names a font file, and a `^A` with no font letter are not read: their text is drawn in the font in force ([#90](https://github.com/StirlingMarketingGroup/go-zpl/issues/90)).
 - Some parameters change nothing, such as the corner rounding of a box (`^GB`) and the hanging indent of a field block (`^FB`). [#71](https://github.com/StirlingMarketingGroup/go-zpl/issues/71) lists them.
 - The label home (`^LH`) does not move a field that has no `^FO` and no `^FT` ([#69](https://github.com/StirlingMarketingGroup/go-zpl/issues/69)).
 - A `^FT` that leaves a coordinate out is drawn with that coordinate at 0, not after the field before it ([#88](https://github.com/StirlingMarketingGroup/go-zpl/issues/88)).
-- `^FT` places only text and barcodes. A box and a graphic under `^FT` are drawn from that point down, as under `^FO`: a Zebra prints them above it ([#104](https://github.com/StirlingMarketingGroup/go-zpl/issues/104)).
 - `^MU` is not read: a label written in inches or millimetres is drawn as if its numbers were dots ([#91](https://github.com/StirlingMarketingGroup/go-zpl/issues/91)).
 - Text is read as code page 850 under `^CI0` to `^CI13`, as Windows-1252 under `^CI27` and as UTF-8 under every other set. The replaced characters of sets 0 to 12, the other code pages, and a `^CI` set before the label are not read ([#79](https://github.com/StirlingMarketingGroup/go-zpl/issues/79)).
 - `^POI` does not turn the image: the label is drawn the right way up.

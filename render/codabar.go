@@ -108,7 +108,7 @@ func (c *canvas) drawCodabar(bc *zpl.BarcodeCodabar) {
 	// The barcode is laid out upright, from the top left corner of its bars,
 	// and each part is turned as it is drawn. A bar is filled straight onto
 	// the label, which cuts it off at the edge.
-	t := c.barcodeTurn(image.Rect(0, 0, width, height), bc.Orientation)
+	t := c.fieldTurn(image.Rect(0, 0, width, height), bc.Orientation)
 	x := 0
 	for i := 0; i < len(symbol); i++ {
 		pattern := codabarPatterns[symbol[i]]

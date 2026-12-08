@@ -959,6 +959,36 @@ func TestSetFieldData(t *testing.T) {
 			data: "new",
 			want: "^XA^CC__FO0,0_FH_FDnew_FS_XZ",
 		},
+		{
+			name: "SI label",
+			src:  "^XA^FO20,20^A0N,40^FDFirst\x0f^FO20,80^GB200,60,60\x0f^FO20,150^A0N,40^FDLast\x0f^XZ",
+			data: "New",
+			want: "^XA^FO20,20^A0N,40^FDNew\x0f^FO20,80^GB200,60,60\x0f^FO20,150^A0N,40^FDLast\x0f^XZ",
+		},
+		{
+			name:    "STX without ^FH",
+			src:     "^XA^FO0,0^FDA^FS^XZ",
+			data:    "a\x02b",
+			wantErr: `no ^FH, so its data cannot hold '\x02'`,
+		},
+		{
+			name:    "ETX without ^FH",
+			src:     "^XA^FO0,0^FDA^FS^XZ",
+			data:    "a\x03b",
+			wantErr: `no ^FH, so its data cannot hold '\x03'`,
+		},
+		{
+			name:    "SI without ^FH",
+			src:     "^XA^FO0,0^FDA^FS^XZ",
+			data:    "a\x0fb",
+			wantErr: `no ^FH, so its data cannot hold '\x0f'`,
+		},
+		{
+			name: "STX, ETX and SI with ^FH, in a label that uses them",
+			src:  "\x02^FO0,0^FH^FDA\x0f\x03",
+			data: "a\x02b\x03c\x0f",
+			want: "\x02^FO0,0^FH^FDa_02b_03c_0F\x0f\x03",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1103,6 +1133,7 @@ func TestDeleteField(t *testing.T) {
 		{name: "prefix change inside it stays", src: "^XA^FO0,0^CC!!FDA!FS!FO0,10!FDB!FS!XZ", index: 0, want: "^XA^CC!!FO0,10!FDB!FS!XZ"},
 		{name: "binary graphic that holds ^ and ~", src: "^XA^FO0,0^GFB,4,4,1,A^~B^FS^FO0,20^FDName^FS^XZ", index: 0, want: "^XA^FO0,20^FDName^FS^XZ"},
 		{name: "DataMatrix escape parameter, delimiter changed", src: "^XA^CD;^FO0;0^BXN;3;200;;;;~^FD1^FS^FO5;5^FDB^FS^XZ", index: 0, want: "^XA^CD;^FO5;5^FDB^FS^XZ"},
+		{name: "SI ends the field", src: "^XA^FO20,20^A0N,40^FDFirst\x0f^FO20,80^GB200,60,60\x0f^FO20,150^A0N,40^FDLast\x0f^XZ", index: 0, want: "^XA^FO20,80^GB200,60,60\x0f^FO20,150^A0N,40^FDLast\x0f^XZ"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1391,6 +1422,27 @@ func TestInsertField(t *testing.T) {
 			cmds:  text,
 			want:  "^XA^FO0,0^CD;^FDA^FS^FO1;1^FDZ^FS^XZ",
 		},
+		{
+			name:  "before ETX",
+			src:   "\x02^FO20,20^A0N,40^FDFirst^FS^FO20,80^GB200,60,60^FS^FO20,150^A0N,40^FDLast^FS\x03",
+			index: 3,
+			cmds:  text,
+			want:  "\x02^FO20,20^A0N,40^FDFirst^FS^FO20,80^GB200,60,60^FS^FO20,150^A0N,40^FDLast^FS^FO1,1^FDZ^FS\x03",
+		},
+		{
+			name:  "before the field after SI",
+			src:   "^XA^FO20,20^A0N,40^FDFirst\x0f^FO20,80^GB200,60,60\x0f^FO20,150^A0N,40^FDLast\x0f^XZ",
+			index: 1,
+			cmds:  text,
+			want:  "^XA^FO20,20^A0N,40^FDFirst\x0f^FO1,1^FDZ^FS^FO20,80^GB200,60,60\x0f^FO20,150^A0N,40^FDLast\x0f^XZ",
+		},
+		{
+			name:  "an SI that ends the field stays SI",
+			src:   "^XA^CC!!FO0,0!FDA!FS!XZ",
+			index: 0,
+			cmds:  []Command{NewFieldOrigin(1, 2), rawCommand("^GB10,10,10\x0f")},
+			want:  "^XA^CC!!FO1,2!GB10,10,10\x0f!FO0,0!FDA!FS!XZ",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1549,6 +1601,18 @@ func TestInsertFieldRefused(t *testing.T) {
 			wantErr: "^XA or ^XZ",
 		},
 		{
+			name:    "a command that ends the block with ETX",
+			src:     src,
+			cmds:    []Command{NewFieldOrigin(0, 0), rawCommand("^FDx\x03")},
+			wantErr: "^XA or ^XZ",
+		},
+		{
+			name:    "a caret that ^CC made SI, which still reads as ^FS",
+			src:     "^XA^CC\x0f",
+			cmds:    []Command{NewFieldOrigin(0, 0), NewFieldData("x")},
+			wantErr: "would not read the new field",
+		},
+		{
 			name:    "after unclosed field",
 			src:     open,
 			index:   1,
@@ -1699,6 +1763,8 @@ func FuzzEditFields(f *testing.F) {
 	f.Add("^XA^CD;^FO0;0^FDA^FS^XZ", "a;b,c", 1)                      // data that holds the delimiter in force and a comma
 	f.Add("^XA^CD1^FO0102^FDA^FS^XZ", "x", 0)                         // a delimiter that the numbers of the new field hold
 	f.Add("^XA^FO0,0^FDA^FS^CD", "x", 1)                              // a ^CD with no character yet
+	f.Add("^XA^FO0,0^FDA\x0f\x03", "a\x0fb", 0)                       // SI ends the field, and data that holds SI
+	f.Add("\x02^FO0,0^FH^FDA\x0f\x03", "a\x02b\x03", 0)               // STX and ETX around a field whose ^FH escapes them
 	f.Fuzz(func(t *testing.T, src, data string, index int) {
 		// Each edit starts from its own parse of the labels.
 		labels, forDelete, forInsert := mustParseAll(t, src), mustParseAll(t, src), mustParseAll(t, src)

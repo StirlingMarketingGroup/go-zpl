@@ -153,6 +153,7 @@ func TestComment(t *testing.T) {
 	}{
 		{"plain text", "This is a test comment", "^FX This is a test comment"},
 		{"caret and tilde", "a~b^c", "^FX a b c"},
+		{"one-byte commands", "a\x02b\x03c\x0fd", "^FX a b c d"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -179,9 +180,10 @@ func FuzzFieldDataReadsBack(f *testing.F) {
 		}
 
 		// The same through a field that has a ^FH with that indicator. A
-		// prefix, a line break and a NUL cannot be one. The field starts
-		// with an escape, so it reads as "A" only with that indicator.
-		if strings.IndexByte("^~\r\n\x00", indicator) < 0 {
+		// prefix, a one-byte command, a line break and a NUL cannot be one.
+		// The field starts with an escape, so it reads as "A" only with that
+		// indicator.
+		if strings.IndexByte("^~\x02\x03\x0f\r\n\x00", indicator) < 0 {
 			src := "^XA^FO1,2^FH" + string([]byte{indicator}) + "^FD" + string([]byte{indicator}) + "41^FS^XZ"
 			label := mustParse(t, src)
 			if fields := label.Fields(); len(fields) != 1 || fields[0].Data != "A" {

@@ -1012,6 +1012,22 @@ func TestRenderLeavesParsedLabelUnchanged(t *testing.T) {
 	}
 }
 
+// STX, ETX and SI draw the same label as ^XA, ^XZ and ^FS.
+func TestOneByteCommandsDrawLikeTheirTwins(t *testing.T) {
+	want := renderLabel(t, "^XA^FO20,20^A0N,40^FDFirst^FS^FO20,80^GB200,60,60^FS^FO20,150^A0N,40^FDLast^FS^XZ")
+	if imagesEqual(want, renderLabel(t, "^XA^XZ")) {
+		t.Fatal("the twin draws nothing")
+	}
+	for _, src := range []string{
+		"^XA^FO20,20^A0N,40^FDFirst\x0f^FO20,80^GB200,60,60\x0f^FO20,150^A0N,40^FDLast\x0f^XZ",
+		"\x02^FO20,20^A0N,40^FDFirst^FS^FO20,80^GB200,60,60^FS^FO20,150^A0N,40^FDLast^FS\x03",
+	} {
+		if !imagesEqual(renderLabel(t, src), want) {
+			t.Errorf("%q draws a different label from its twin", src)
+		}
+	}
+}
+
 // What applies to one field ends with that field: the text field after it
 // draws the same as it does alone.
 func TestFieldLeavesNextFieldAlone(t *testing.T) {

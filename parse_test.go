@@ -387,9 +387,9 @@ func TestFieldHexEndsWithItsField(t *testing.T) {
 // A barcode whose field has an empty ^FD, or none, has empty data. The next
 // field's text stays text.
 func TestBarcodeWithEmptyFieldData(t *testing.T) {
-	for _, barcode := range []string{"^BCN,40^FD", "^B7N,5,2^FD", "^BCN,40", "^B7N,5,2"} {
+	for _, barcode := range []string{"^BCN,40^FD^FS", "^B7N,5,2^FD^FS", "^BCN,40^FS", "^B7N,5,2^FS", "^BCN,40\x0f"} {
 		t.Run(barcode, func(t *testing.T) {
-			label := mustParse(t, "^XA^FO0,0"+barcode+"^FS^FO0,60^FDName^FS^XZ")
+			label := mustParse(t, "^XA^FO0,0"+barcode+"^FO0,60^FDName^FS^XZ")
 			var got []string
 			for _, cmd := range label.Commands() {
 				switch v := cmd.(type) {
@@ -438,9 +438,10 @@ func TestParseGraphicField(t *testing.T) {
 	z64 := ":Z64:" + base64.StdEncoding.EncodeToString(compressed.Bytes()) + ":ABCD"
 
 	tests := []struct {
-		name string
-		src  string
-		want *GraphicField // nil when the command builds no graphic
+		name   string
+		src    string
+		want   *GraphicField // nil when the command builds no graphic
+		fields []string      // the ZPL of each field of the label; checked when set
 	}{
 		{
 			name: "no bytes per row means one",
@@ -487,17 +488,40 @@ func TestParseGraphicField(t *testing.T) {
 			want: &GraphicField{Format: GraphicFieldASCII, BytesPerRow: 1, Data: ":B64:!!!!:0000"},
 		},
 		{name: "base64 of nothing", src: "^XA^GFA,2,2,1,:B64::0000^FS^FO0,0^FDx^FS^XZ"},
+		{
+			name:   "binary data holds STX, ETX, SI, a caret and a tilde",
+			src:    "^XA^FO0,0^GFB,5,5,1,\x02\x03\x0f^~^FS^XZ",
+			want:   &GraphicField{Format: GraphicFieldBinary, DataBytes: 5, TotalBytes: 5, BytesPerRow: 1, BinaryData: []byte("\x02\x03\x0f^~")},
+			fields: []string{"^FO0,0^GFB,5,5,1,\x02\x03\x0f^~^FS"},
+		},
+		{
+			name:   "a line break before binary data that ends with SI's byte is no data",
+			src:    "^XA^FO0,0^GFB,2,2,1,\n\xff\x0f^FS^FO0,20^FDName^FS^XZ",
+			want:   &GraphicField{Format: GraphicFieldBinary, DataBytes: 2, TotalBytes: 2, BytesPerRow: 1, BinaryData: []byte("\xff\x0f")},
+			fields: []string{"^FO0,0^GFB,2,2,1,\n\xff\x0f^FS", "^FO0,20^FDName^FS"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			label := mustParse(t, tt.src)
 			var got *GraphicField
-			for _, cmd := range mustParse(t, tt.src).Commands() {
+			for _, cmd := range label.Commands() {
 				if gf, ok := cmd.(*GraphicField); ok {
 					got = gf
 				}
 			}
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("graphic field %+v, want %+v", got, tt.want)
+			}
+			if tt.fields != nil {
+				read := label.Fields()
+				fields := make([]string, len(read))
+				for i := range read {
+					fields[i] = read[i].ZPL
+				}
+				if !slices.Equal(fields, tt.fields) {
+					t.Errorf("fields %q, want %q", fields, tt.fields)
+				}
 			}
 		})
 	}
@@ -830,6 +854,56 @@ func TestSplitSourceCommands(t *testing.T) {
 			src:  "^BXN,3,200,,,,\n~,2^FD1",
 			want: []string{`^~ BX "N,3,200,,,,\n~,2"`, `^~ FD "1"`, `^~`},
 		},
+		{
+			name: "STX, SI and ETX are ^XA, ^FS and ^XZ",
+			src:  "\x02^FO0,0^FDA\x0f\x03",
+			want: []string{`^~ XA ""`, `^~ FO "0,0"`, `^~ FD "A"`, `^~ FS ""`, `^~ XZ ""`, `^~`},
+		},
+		{
+			name: "field data ends at STX, ETX and SI, and a tilde in it stays data",
+			src:  "^FDa~b\x0fc^FDd\x02^FDe\x03",
+			want: []string{`^~ FD "a~b"`, `^~ FS "c"`, `^~ FD "d"`, `^~ XA ""`, `^~ FD "e"`, `^~ XZ ""`, `^~`},
+		},
+		{
+			name: "a compressed graphic's counted data holds STX, ETX and SI",
+			src:  "^GFC,5,8,1,\x02\x03\x0f^~\x0f",
+			want: []string{`^~ GF "C,5,8,1,\x02\x03\x0f^~"`, `^~ FS ""`, `^~`},
+		},
+		{
+			name: "^CT takes ETX as the tilde, and ETX is still ^XZ",
+			src:  "^CT\x03^FDa\x03",
+			want: []string{"^~ CT \"\\x03\"", "^\x03 FD \"a\"", "^\x03 XZ \"\"", "^\x03"},
+		},
+		{
+			name: "^CD takes SI as the delimiter, and SI is still ^FS",
+			src:  "^CD\x0f^FO1\x0f2",
+			want: []string{"^~ CD \"\\x0f\"", "^~\x0f FO \"1\"", "^~\x0f FS \"2\"", "^~\x0f"},
+		},
+		{
+			name: "STX, ETX and SI still start commands after ^CC",
+			src:  "^CC!!FDa\x0f\x03",
+			want: []string{`^~ CC "!"`, `!~ FD "a"`, `!~ FS ""`, `!~ XZ ""`, `!~`},
+		},
+		{
+			name: "^CC takes SI as the caret, and the next SI is still ^FS",
+			src:  "^CC\x0f\x0fFDa",
+			want: []string{"^~ CC \"\\x0f\"", "\x0f~ FS \"FDa\"", "\x0f~"},
+		},
+		{
+			name: "SI after six delimiters of ^BX ends the field",
+			src:  "^BXN,3,200,,,,\x0f",
+			want: []string{`^~ BX "N,3,200,,,,"`, `^~ FS ""`, `^~`},
+		},
+		{
+			name: "an ^FX comment ends at SI",
+			src:  "^FX note\x0f^FS",
+			want: []string{`^~ FX " note"`, `^~ FS ""`, `^~ FS ""`, `^~`},
+		},
+		{
+			name: "a raw SI after ^FH ends the field, and a hex escape stays data",
+			src:  "^FH^FDa_0Fb\x0f",
+			want: []string{`^~ FH ""`, `^~ FD "a_0Fb" hex _`, `^~ FS ""`, `^~`},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -850,7 +924,12 @@ func TestSplitSourceCommands(t *testing.T) {
 					read += fmt.Sprintf(" hex %c", cmd.hexIndicator)
 				}
 				got = append(got, read)
-				if cmd.start != end || !strings.EqualFold(tt.src[cmd.start+1:cmd.end], strings.TrimPrefix(cmd.code, "~")+cmd.text) {
+				// A one-byte command has no code letters after its byte.
+				written := strings.TrimPrefix(cmd.code, "~") + cmd.text
+				if oneByteCode(tt.src[cmd.start]) != "" {
+					written = cmd.text
+				}
+				if cmd.start != end || !strings.EqualFold(tt.src[cmd.start+1:cmd.end], written) {
 					t.Errorf("command %s spans %d to %d, %q, after a command that ends at %d", cmd.code, cmd.start, cmd.end, tt.src[cmd.start:cmd.end], end)
 				}
 				end = cmd.end
@@ -860,6 +939,60 @@ func TestSplitSourceCommands(t *testing.T) {
 				t.Errorf("commands end at %d of %d\n got %q\nwant %q", end, len(tt.src), got, tt.want)
 			}
 		})
+	}
+}
+
+// STX, ETX and SI are the one-byte forms of ^XA, ^XZ and ^FS. A label that
+// uses them reads as the same commands and fields as its twin written with
+// carets, and writes its own bytes back.
+func TestParseOneByteCommands(t *testing.T) {
+	twin := mustParse(t, "^XA^FO20,20^A0N,40^FDFirst^FS^FO20,80^GB200,60,60^FS^FO20,150^A0N,40^FDLast^FS^XZ")
+	// fields returns what Fields says of each field but its text, which the
+	// one-byte forms change, and where it is.
+	fields := func(label *Label) []Field {
+		got := spanlessFields(t, label)
+		for i := range got {
+			got[i].ZPL = ""
+		}
+		return got
+	}
+	want := fields(twin)
+	if len(want) != 3 || want[0].Data != "First" || want[1].Kind != FieldGraphic || want[2].Data != "Last" {
+		t.Fatalf("the twin reads as %#v", want)
+	}
+
+	tests := []struct {
+		name string
+		src  string
+	}{
+		{name: "SI", src: "^XA^FO20,20^A0N,40^FDFirst\x0f^FO20,80^GB200,60,60\x0f^FO20,150^A0N,40^FDLast\x0f^XZ"},
+		{name: "STX and ETX", src: "\x02^FO20,20^A0N,40^FDFirst^FS^FO20,80^GB200,60,60^FS^FO20,150^A0N,40^FDLast^FS\x03"},
+		{name: "all three", src: "\x02^FO20,20^A0N,40^FDFirst\x0f^FO20,80^GB200,60,60^FS^FO20,150^A0N,40^FDLast\x0f\x03"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			labels := mustParseAll(t, tt.src)
+			if len(labels) != 1 {
+				t.Fatalf("ParseAll reads %d labels", len(labels))
+			}
+			for _, label := range []*Label{labels[0], mustParse(t, tt.src)} {
+				if label.ZPL() != tt.src {
+					t.Fatalf("ZPL\n got %q\nwant %q", label.ZPL(), tt.src)
+				}
+				if !reflect.DeepEqual(label.Commands(), twin.Commands()) {
+					t.Fatalf("commands\n got %q\nwant %q", label.generatedZPL(), twin.generatedZPL())
+				}
+				if got := fields(label); !slices.Equal(got, want) {
+					t.Fatalf("fields\n got %#v\nwant %#v", got, want)
+				}
+			}
+		})
+	}
+
+	// ETX and STX split two labels as ^XZ and ^XA do.
+	labels := mustParseAll(t, "\x02^FO0,0^FDA\x0f\x03\n\x02^FO0,0^FDB\x0f\x03")
+	if len(labels) != 2 || labels[0].ZPL() != "\x02^FO0,0^FDA\x0f\x03\n" || labels[1].Fields()[0].Data != "B" {
+		t.Fatalf("ParseAll reads %d labels", len(labels))
 	}
 }
 
@@ -1133,7 +1266,7 @@ func FuzzParseRoundTrip(f *testing.F) {
 }
 
 func roundTripInputs() []string {
-	payload := []byte{'A', '^', '~', 'B'}
+	payload := []byte{'A', '^', '~', 0x02, 0x03, 0x0f, 'B'}
 	var gfb strings.Builder
 	fmt.Fprintf(&gfb, "^XA^GFB,%d,%d,1,", len(payload), len(payload))
 	gfb.Write(payload)
@@ -1153,6 +1286,10 @@ func roundTripInputs() []string {
 		"^XA\r\n^FO0,0^FDX^FS\r\n^XZ",
 		"^XA~HI^FO0,0^FDX^FS^XZ",
 		gfb.String(),
+		"^XA^FO20,20^A0N,40^FDFirst\x0f^FO20,80^GB200,60,60\x0f^XZ",
+		"\x02^FO20,20^A0N,40^FDFirst^FS^FO20,80^GB200,60,60^FS\x03",
+		"\x02^FO0,0^FDA\x0f\x03\n\x02^FO0,0^FDB\x0f\x03",
+		"^XA^FO0,0^FH^FDa_0Fb\x0f^XZ",
 		"^XA^FO0,0^FDHi^FS",
 		"^XA^PW10^XZ^XA^FO0,0^FDHi^FS^XZ^XA^LL10^XZ",
 		"^XA^PW400^XZ",

@@ -139,17 +139,18 @@
 // Text from a user cannot add a command to a built label when it goes in
 // field data or in a comment. [FieldData] and the barcode commands write a ^,
 // a ~ and a control character in their data as ^FH hex escapes, and a
-// [Comment] writes a space for a ^ and a ~:
+// [Comment] writes a space for a ^, a ~, an STX, an ETX and an SI:
 //
 //	label.TextField(x, y, zpl.Font0, 30, 30, userInput)
 //
 // In a parsed label, [Label.InsertField] writes the field data of its
 // commands the same way. [Label.SetFieldData] writes the escapes only in a
 // field that has a ^FH. In a field with none it returns an error for the
-// caret, and writes a ~ and a control character as they are. For text from a
-// user, write a ^FH before the ^FD of the field in the ZPL. Or put a new
-// field in its place: insert it with [Label.InsertField], and when that
-// succeeds, delete the old one with [Label.DeleteField].
+// caret, STX, ETX and SI, and writes a ~ and any other control character as
+// they are. For text from a user, write a ^FH before the ^FD of the field in
+// the ZPL. Or put a new field in its place: insert it with
+// [Label.InsertField], and when that succeeds, delete the old one with
+// [Label.DeleteField].
 //
 // A command writes its other values as they are given, such as the font of a
 // [ScalableFont] and the data of a [GraphicField]. Do not put text from a

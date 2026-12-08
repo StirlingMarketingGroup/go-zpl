@@ -113,6 +113,20 @@
 // The replacements, _5E and _7E, print as written unless the field has a ^FH
 // command. See [EscapeFieldData].
 //
+// ZPL also sets the size of its label, with ^PW and ^LL, and a render makes
+// an image of that size. The render package returns an error for an image of
+// more than render.MaxDots dots (its width times its height) and does not
+// make it. A render takes 4 bytes for each dot, and a PNG one more: about
+// 500 MB for the largest image. A program that renders ZPL it did not write
+// can hold a render to less: set both the width and the height with the
+// renderer's WithSize, which the ZPL cannot change.
+//
+// Such a program should also limit how much ZPL it takes, and how many of
+// its labels it renders at once: the renderer's RenderAll holds one image
+// for each label. And a field can ask for a font or a barcode far larger
+// than its label. The size limit does not cover a field: see Label Size in
+// the render package's overview.
+//
 // # Thread Safety
 //
 // A [Label] is not safe for concurrent use while it is built or edited: give

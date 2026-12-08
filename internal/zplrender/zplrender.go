@@ -108,6 +108,9 @@ before the extension: label-1.png, label-2.png. The numbers are padded to
 one width: ten labels give label-01.png to label-10.png. Stdout takes one
 image, so several labels from stdin need -o.
 Note: -o names the output of one input, so it takes one file.
+Note: A label is at most 100,000,000 dots: its width times its height. A
+larger label is not rendered. Without -height, the ZPL's own length counts
+up to 32,000 dots.
 `)
 }
 

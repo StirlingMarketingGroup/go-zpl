@@ -287,6 +287,8 @@ defer f.Close()
 renderer.RenderPNG(label, f)
 ```
 
+A render draws a label of up to 100,000,000 dots (its width times its height) and returns an error for a larger one. If you render ZPL that you did not write, read [Label Size](https://pkg.go.dev/github.com/StirlingMarketingGroup/go-zpl/render#hdr-Label_Size) in the `render` docs.
+
 ## Supported Commands
 
 The renderer does not draw every command below yet. The known gaps:

@@ -92,6 +92,14 @@ for (i, png) in pngs.iter().enumerate() {
 
 The `render_all` functions need a libzpl from a release after 0.1.11: `LIBZPL_VERSION` and `LIBZPL_PATH` must not select an older library in a program that calls them.
 
+## Label size
+
+A label is at most 100,000,000 dots: its width times its height. A larger label gives `Error::RenderError`, and so does a negative width or height.
+
+This holds for libzpl releases after 0.1.11. An older libzpl has no limit, and a label that large can end the process: `LIBZPL_VERSION` and `LIBZPL_PATH` must not select one in a program that renders ZPL it did not write.
+
+Without a width and a height in `RenderOptions`, the ZPL sets the size, so ZPL that you did not write can ask for any size up to the limit. The ZPL's own length counts up to 32,000 dots, the most that `^LL` takes. A render of the largest label takes about 500 MB. To hold a render to less, set the size with `RenderOptions::size`. Also limit how much ZPL you take: the `render_all` functions render every label, and hold the PNG of each until they return.
+
 ## Supported Platforms
 
 | Platform | Architecture | Status |

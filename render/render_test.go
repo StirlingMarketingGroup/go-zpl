@@ -7,8 +7,10 @@ import (
 	"image/draw"
 	"image/jpeg"
 	"image/png"
+	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -812,6 +814,152 @@ func TestRenderRejectsUnsupportedDPI(t *testing.T) {
 	label := zpl.NewLabel().TextField(10, 10, zpl.Font0, 20, 20, "dpi")
 	if _, err := (&Renderer{DPI: zpl.DPI(-1)}).Render(label); err == nil {
 		t.Error("expected an error for an unsupported DPI, got nil")
+	}
+}
+
+// A render refuses an image of more than MaxDots dots, and a negative size,
+// whoever asks for the size: the renderer, a built label or the ZPL.
+//
+// Every size in these tests is safe to run with the check gone. An image just
+// over the limit takes 400 MB, and a far larger one makes image.NewRGBA panic
+// before it takes any memory.
+func TestRenderRejectsLabelSize(t *testing.T) {
+	unsized := zpl.NewLabel().TextField(10, 10, zpl.Font0, 20, 20, "size")
+	parsed, err := zpl.Parse("^XA^PW10001^LL10000^FO20,20^A0N,40,40^FDSize^FS^XZ")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Sprintf puts the numbers in: math.MaxInt differs on a 32-bit build.
+	const (
+		tooLarge = "unsupported label size %d by %d dots: want at most 100000000 dots in all (width times height)"
+		belowOne = "unsupported label size %d by %d dots: want a width and a height of 1 or more"
+	)
+	tests := []struct {
+		name     string
+		renderer *Renderer
+		label    *zpl.Label
+		want     string
+	}{
+		{name: "the renderer's size is over the limit", renderer: New(zpl.DPI203).WithSize(10001, 10000), label: unsized, want: fmt.Sprintf(tooLarge, 10001, 10000)},
+		{name: "one dot over, wide", renderer: New(zpl.DPI203).WithSize(MaxDots+1, 1), label: unsized, want: fmt.Sprintf(tooLarge, MaxDots+1, 1)},
+		{name: "one dot over, long", renderer: New(zpl.DPI203).WithSize(1, MaxDots+1), label: unsized, want: fmt.Sprintf(tooLarge, 1, MaxDots+1)},
+		{name: "a size whose product overflows an int", renderer: New(zpl.DPI203).WithSize(math.MaxInt, math.MaxInt), label: unsized, want: fmt.Sprintf(tooLarge, math.MaxInt, math.MaxInt)},
+		{name: "the built label's size is over the limit", renderer: New(zpl.DPI203), label: zpl.NewLabel().SetSizeDots(10001, 10000), want: fmt.Sprintf(tooLarge, 10001, 10000)},
+		{name: "the ZPL's size is over the limit", renderer: New(zpl.DPI203), label: parsed, want: fmt.Sprintf(tooLarge, 10001, 10000)},
+		{name: "the renderer's height with the label's width", renderer: &Renderer{Height: 10000}, label: zpl.NewLabel().SetSizeDots(10001, 100), want: fmt.Sprintf(tooLarge, 10001, 10000)},
+		// The label's length counts up to 32,000 dots, and at that length the image is too large.
+		{name: "the largest size a built label can ask for", renderer: New(zpl.DPI203), label: zpl.NewLabel().SetSizeDots(math.MaxInt, math.MaxInt), want: fmt.Sprintf(tooLarge, math.MaxInt, 32000)},
+		{name: "a negative width", renderer: New(zpl.DPI203).WithSize(-100, 100), label: unsized, want: fmt.Sprintf(belowOne, -100, 100)},
+		{name: "a negative height", renderer: New(zpl.DPI203).WithSize(100, -100), label: unsized, want: fmt.Sprintf(belowOne, 100, -100)},
+		// The product is below zero, which is under any limit.
+		{name: "a negative width times a large height", renderer: New(zpl.DPI203).WithSize(-10001, 10000), label: unsized, want: fmt.Sprintf(belowOne, -10001, 10000)},
+		{name: "a negative width with the default height", renderer: &Renderer{Width: -1}, label: unsized, want: fmt.Sprintf(belowOne, -1, 1218)},
+		{name: "the built label's negative size", renderer: New(zpl.DPI203), label: zpl.NewLabel().SetSizeDots(-5, -10), want: fmt.Sprintf(belowOne, -5, -10)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			img, err := tt.renderer.Render(tt.label)
+			if img != nil || err == nil || err.Error() != tt.want {
+				// The image is not printed: it can be 400 MB.
+				t.Errorf("Render returned an image: %t, and the error %v; want no image and %q", img != nil, err, tt.want)
+			}
+		})
+	}
+}
+
+// RenderPNG and RenderJPEG return Render's error and write nothing.
+func TestRenderWritesNothingOverTheLimit(t *testing.T) {
+	renderer := New(zpl.DPI203).WithSize(10001, 10000)
+	label := zpl.NewLabel().TextField(10, 10, zpl.Font0, 20, 20, "size")
+	const want = "unsupported label size 10001 by 10000 dots: want at most 100000000 dots in all (width times height)"
+
+	var written bytes.Buffer
+	if err := renderer.RenderPNG(label, &written); err == nil || err.Error() != want || written.Len() != 0 {
+		t.Errorf("RenderPNG wrote %d bytes, error %v; want nothing and %q", written.Len(), err, want)
+	}
+	if err := renderer.RenderJPEG(label, &written, 90); err == nil || err.Error() != want || written.Len() != 0 {
+		t.Errorf("RenderJPEG wrote %d bytes, error %v; want nothing and %q", written.Len(), err, want)
+	}
+}
+
+// When a later label is over the limit, RenderAll returns no image: not the
+// one it drew first either.
+func TestRenderAllStopsAtALabelOverTheLimit(t *testing.T) {
+	small := zpl.NewLabel().SetSizeDots(100, 100).TextField(10, 10, zpl.Font0, 20, 20, "size")
+	large := zpl.NewLabel().SetSizeDots(10001, 10000).TextField(10, 10, zpl.Font0, 20, 20, "size")
+	images, err := New(zpl.DPI203).RenderAll([]*zpl.Label{small, large})
+	const want = "unsupported label size 10001 by 10000 dots: want at most 100000000 dots in all (width times height)"
+	if images != nil || err == nil || err.Error() != want {
+		t.Errorf("RenderAll returned %d images, %v; want no image and %q", len(images), err, want)
+	}
+}
+
+// A label over the limit is refused before its image is made. The image of
+// this one would take 400 MB.
+func TestRenderMakesNoImageOverTheLimit(t *testing.T) {
+	label := zpl.NewLabel().TextField(10, 10, zpl.Font0, 20, 20, "size")
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	img, err := New(zpl.DPI203).WithSize(10001, 10000).Render(label)
+	runtime.ReadMemStats(&after)
+	if img != nil || err == nil {
+		t.Fatalf("Render returned an image: %t, and the error %v; want no image and an error", img != nil, err)
+	}
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated >= 1<<20 {
+		t.Errorf("Render allocated %d bytes, want under 1 MB", allocated)
+	}
+}
+
+// A label's own length counts up to 32,000 dots, built or parsed: a printer
+// cuts a longer label off. A height that the renderer sets is drawn as it is.
+//
+// Each label of 40,000 dots has two bars: one in the last ten rows before the
+// cut, and one in its own last ten rows. So the test shows that a label is
+// drawn to row 32,000, and that the renderer's height draws what lies past it.
+func TestRenderCutsALabelOffAt32000Dots(t *testing.T) {
+	parsed, err := zpl.Parse("^XA^PW100^LL40000^FO0,31990^GB100,10,10^FS^FO0,39990^GB100,10,10^FS^XZ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	built := zpl.NewLabel().SetSizeDots(100, 40000).Box(0, 31990, 100, 10, 10).Box(0, 39990, 100, 10, 10)
+	tests := []struct {
+		name       string
+		renderer   *Renderer
+		label      *zpl.Label
+		wantHeight int
+	}{
+		{name: "a built label of 32,000 dots", renderer: New(zpl.DPI203), label: zpl.NewLabel().SetSizeDots(100, 32000).Box(0, 31990, 100, 10, 10), wantHeight: 32000},
+		{name: "a built label of 40,000 dots", renderer: New(zpl.DPI203), label: built, wantHeight: 32000},
+		{name: "ZPL with a ^LL of 40,000 dots", renderer: New(zpl.DPI203), label: parsed, wantHeight: 32000},
+		{name: "the renderer's height of 40,000 dots", renderer: New(zpl.DPI203).WithSize(100, 40000), label: parsed, wantHeight: 40000},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			img, err := tt.renderer.Render(tt.label)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if b := img.Bounds(); b.Dx() != 100 || b.Dy() != tt.wantHeight {
+				t.Fatalf("image is %d by %d dots, want 100 by %d", b.Dx(), b.Dy(), tt.wantHeight)
+			}
+			if r, _, _, _ := img.At(50, 31995).RGBA(); r >= 0x8000 {
+				t.Error("the bar in rows 31,990 to 31,999 is not drawn")
+			}
+			if r, _, _, _ := img.At(50, 31985).RGBA(); r < 0x8000 {
+				t.Error("the row above the bar is dark, want white")
+			}
+			if tt.wantHeight == 40000 {
+				if r, _, _, _ := img.At(50, 39995).RGBA(); r >= 0x8000 {
+					t.Error("the bar in rows 39,990 to 39,999 is not drawn")
+				}
+			}
+		})
+	}
+
+	// The parser keeps the length as it is written: the cut is the renderer's.
+	if parsed.Height() != 40000 || built.Height() != 40000 {
+		t.Errorf("the labels' heights are %d and %d dots, want 40000 for both", parsed.Height(), built.Height())
 	}
 }
 

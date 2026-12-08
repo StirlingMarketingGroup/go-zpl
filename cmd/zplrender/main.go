@@ -40,6 +40,11 @@
 // image, so several labels from stdin need -o. ZPL with no label that prints
 // gives one blank image.
 //
+// A label is at most 100,000,000 dots: its width times its height. Zplrender
+// does not render a larger label, or one with a negative -width or -height.
+// Without -height, the ZPL's own length counts up to 32,000 dots, the most
+// that ^LL takes.
+//
 //	zplrender label.zpl
 //	zplrender -o output.png label.zpl
 //	zplrender batch.zpl

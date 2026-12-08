@@ -30,6 +30,16 @@ package main
 // zpl_render_png and zpl_render_png_simple render the first one and do not
 // report that there are more. zpl_render_png_all renders every one.
 //
+// A label is at most 100,000,000 dots: its width times its height. A larger
+// label is not rendered, and neither is one with a negative width or height:
+// the call returns -2. With a width or a height of 0 the ZPL sets that size,
+// so ZPL that the caller did not write can ask for any size up to the limit.
+// The ZPL's own length counts up to 32,000 dots, the most that ^LL takes. A
+// render of the largest label takes about 500 MB. To hold a render to less,
+// pass the width and the height. A caller should also limit how much ZPL it
+// takes: zpl_render_png_all renders every label, and holds the PNG of each
+// until it returns.
+//
 // int zpl_render_png(zplData, zplLen, dpi, width, height, pngOut, pngLen)
 //   Renders the first label of the ZPL.
 //   zplData, zplLen: the ZPL and its length in bytes. It needs no terminating zero.
@@ -38,7 +48,7 @@ package main
 //   pngOut, pngLen: set to the PNG and its length in bytes. Free the PNG with zpl_free.
 //   Returns 0, or a negative code and sets nothing: -1 when the ZPL cannot be
 //   read (zplLen is negative), -2 when the label cannot be rendered (such as
-//   with a dpi of 150).
+//   with a dpi of 150, or a label of more than 100,000,000 dots).
 //
 // int zpl_render_png_simple(zplData, zplLen, pngOut, pngLen)
 //   zpl_render_png at 203 DPI with the size taken from the ZPL.

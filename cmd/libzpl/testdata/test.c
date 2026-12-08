@@ -3,6 +3,7 @@
 // It prints one line for each check and returns 1 when a check fails. Given a
 // version as its argument, it also checks that the library reports it.
 
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 #include "../libzpl.h"
@@ -14,6 +15,10 @@
 #define LABEL_THREE "^XA^PW400^LL200^FO20,20^A0N,40,40^FDLabel three^FS^XZ"
 // A block that prints nothing.
 #define NO_LABEL "^XA^PW400^LL200^XZ"
+// A label of far more dots than a render draws. A size this large is safe to
+// send to a library that has no size limit: the byte count of its image
+// overflows, so that library stops at once and takes no memory.
+#define LABEL_HUGE "^XA^PW1000000000000000^LL1000000000000000^FO20,20^A0N,40,40^FDHuge^FS^XZ"
 
 static int failed;
 
@@ -106,6 +111,19 @@ int main(int argc, char **argv) {
     check(result == -2 && pngs == NULL && count == -7, "zpl_render_png_all at 150 DPI returns -2 and sets nothing");
     result = zpl_render_png_all((char *)LABEL_ONE, -1, 203, 0, 0, &pngs, &count);
     check(result == -1 && pngs == NULL && count == -7, "zpl_render_png_all with length -1 returns -1 and sets nothing");
+
+    // A label over the size limit is not rendered, whether the ZPL or the
+    // caller asks for the size, and a negative size is not either.
+    result = zpl_render_png((char *)LABEL_HUGE, (int)strlen(LABEL_HUGE), 203, 0, 0, &png, &len);
+    check(result == -2 && png == NULL && len == -7, "zpl_render_png of a label over the size limit returns -2 and sets nothing");
+    result = zpl_render_png((char *)LABEL_ONE, (int)strlen(LABEL_ONE), 203, INT_MAX, INT_MAX, &png, &len);
+    check(result == -2 && png == NULL && len == -7, "zpl_render_png with the largest int as width and height returns -2 and sets nothing");
+    result = zpl_render_png((char *)LABEL_ONE, (int)strlen(LABEL_ONE), 203, -1, 200, &png, &len);
+    check(result == -2 && png == NULL && len == -7, "zpl_render_png with a negative width returns -2 and sets nothing");
+    result = zpl_render_png_all((char *)LABEL_ONE LABEL_HUGE, (int)strlen(LABEL_ONE LABEL_HUGE), 203, 0, 0, &pngs, &count);
+    check(result == -2 && pngs == NULL && count == -7, "zpl_render_png_all of a label and then one over the size limit returns -2 and sets nothing");
+    result = zpl_render_png_all((char *)LABEL_ONE, (int)strlen(LABEL_ONE), 203, INT_MAX, INT_MAX, &pngs, &count);
+    check(result == -2 && pngs == NULL && count == -7, "zpl_render_png_all with the largest int as width and height returns -2 and sets nothing");
 
     return failed;
 }

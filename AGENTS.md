@@ -169,7 +169,7 @@ go-zpl/
 │   ├── render.go       # the renderer
 │   ├── font.go         # fonts and text
 │   └── barcode.go, qrcode.go, datamatrix.go, pdf417.go, maxicode.go, aztec.go
-├── internal/           # DataMatrix, PDF417 and MaxiCode encoders, and the patch coverage check
+├── internal/           # DataMatrix, PDF417 and MaxiCode encoders, what the zplrender command does, and the patch coverage check
 ├── cmd/                # zplrender, zplprint, libzpl (the C library)
 ├── rust/               # zpl-rs, the Rust crate over libzpl
 ├── site/               # the demo site (WebAssembly)

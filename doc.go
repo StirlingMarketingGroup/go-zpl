@@ -85,8 +85,9 @@
 //
 //	go install github.com/StirlingMarketingGroup/go-zpl/cmd/zplrender@latest
 //
-// zplrender renders ZPL files to PNG or JPEG. zplprint sends ZPL to a USB
-// Zebra printer on macOS. libzpl builds a C shared library for FFI.
+// zplrender renders ZPL files to PNG or JPEG, one image for each label.
+// zplprint sends ZPL to a USB Zebra printer on macOS. libzpl builds a C
+// shared library for FFI.
 //
 // # Security
 //

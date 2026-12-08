@@ -61,6 +61,10 @@ zplrender label.zpl
 # Specify output filename
 zplrender -o output.png label.zpl
 
+# ZPL with several labels: one image for each label (batch-1.png, batch-2.png, ...)
+# The numbers are padded to one width: ten labels give batch-01.png to batch-10.png
+zplrender batch.zpl
+
 # Render at 300 DPI
 zplrender -dpi 300 label.zpl
 

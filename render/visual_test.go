@@ -93,6 +93,13 @@ var visualTestCases = []visualTestCase{
 		HeightDots: 1218,
 		DPI:        zpl.DPI203,
 	},
+	{
+		Name:       "Shapes at a Typeset Point",
+		Dir:        "ft_shapes",
+		WidthDots:  812,
+		HeightDots: 1218,
+		DPI:        zpl.DPI203,
+	},
 	// README.md shows this label's baseline.png.
 	{
 		Name:       "UPS Import Control",

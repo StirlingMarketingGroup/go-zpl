@@ -501,7 +501,7 @@ func encodeCode128WithEscapes(data string) []int {
 	return append(values, sum%103)
 }
 
-// A turn places the parts of an upright barcode on the label: each part is
+// A turn places the parts of an upright field on the label: each part is
 // turned by orient about 0,0, and then moved by offset.
 type turn struct {
 	orient zpl.Orientation
@@ -521,39 +521,56 @@ func (t turn) point(p image.Point) image.Point {
 	return p
 }
 
-// rect returns the box of the label that r, a box of the upright barcode,
+// rect returns the box of the label that r, a box of the upright field,
 // prints in.
 func (t turn) rect(r image.Rectangle) image.Rectangle {
 	return image.Rectangle{Min: t.point(r.Min), Max: t.point(r.Max)}.Canon().Add(t.offset)
 }
 
-// barcodeTurn returns how a barcode's field turns it. bars is where the
-// upright barcode's bars are. own is the orientation that the barcode's
-// command names. When it names none, the barcode follows the field direction
-// (^FW).
+// fieldTurn returns how a field turns and places what it draws. box is where
+// the upright field is: a barcode's bars, or a shape. own is the orientation
+// that the field's command names. When it names none, the field follows the
+// field direction (^FW). A shape names N: it never turns.
 //
-// ^FO positions the top left corner of the turned bars. ^FT positions the
-// left end of the bars' base, a point that turns with the barcode.
-func (c *canvas) barcodeTurn(bars image.Rectangle, own zpl.Orientation) turn {
+// ^FO positions the top left corner of the turned box on the label. ^FT
+// positions the left end of the box's base, a point that turns with the
+// field, and the base's own row of dots is the point's: an upright field at
+// a ^FT ends on the point's row. A right justified field (z 1) puts its
+// right side there instead: the top right corner, or the right end of the
+// base.
+func (c *canvas) fieldTurn(box image.Rectangle, own zpl.Orientation) turn {
 	t := turn{orient: own}
 	if t.orient == 0 {
 		t.orient = c.defaultFont.Orientation
 	}
 
-	// With no offset yet, t turns about 0,0. The offset brings the point
-	// that the field positions to the field's position.
-	positioned := t.rect(bars).Min
+	// With no offset yet, t turns about 0,0. The field positions one end of
+	// an edge: the turned box's top edge on the label, or the base. The
+	// offset brings that end to the field's position: the point's top left
+	// corner, or for the base, the side of the point's dot that faces the
+	// field's down.
+	at := image.Pt(c.curX, c.curY)
+	var left, right image.Point
 	if c.useBaseline {
-		positioned = t.point(image.Pt(bars.Min.X, bars.Max.Y))
+		left, right = t.point(image.Pt(box.Min.X, box.Max.Y)), t.point(box.Max)
+		down := t.point(image.Pt(0, 1))
+		at = at.Add(image.Pt(max(down.X, 0), max(down.Y, 0)))
+	} else {
+		turned := t.rect(box)
+		left, right = turned.Min, image.Pt(turned.Max.X, turned.Min.Y)
 	}
-	t.offset = image.Pt(c.curX, c.curY).Sub(positioned)
+	positioned := left
+	if c.fieldJustify == zpl.JustifyRight {
+		positioned = right
+	}
+	t.offset = at.Sub(positioned)
 	return t
 }
 
 // drawSymbol draws a 2D barcode at the field's position, turned as its field
 // is. symbol is the barcode as it prints upright.
 func (c *canvas) drawSymbol(symbol image.Image, own zpl.Orientation) {
-	t := c.barcodeTurn(symbol.Bounds(), own)
+	t := c.fieldTurn(symbol.Bounds(), own)
 
 	turned := symbol
 	switch t.orient {
@@ -632,7 +649,7 @@ func (c *canvas) drawBarcode128(bc *zpl.BarcodeCode128, moduleWidth int) {
 	// and each part is turned as it is drawn. A bar is filled straight onto
 	// the label, which cuts it off at the edge: a barcode larger than the
 	// label costs no more than one that fits.
-	t := c.barcodeTurn(image.Rect(0, 0, totalModules*moduleWidth, height), bc.Orientation)
+	t := c.fieldTurn(image.Rect(0, 0, totalModules*moduleWidth, height), bc.Orientation)
 
 	// Draw each symbol
 	currentX := 0

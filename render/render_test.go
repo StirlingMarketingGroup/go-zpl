@@ -674,6 +674,11 @@ func TestFieldPlacement(t *testing.T) {
 }
 
 // A barcode's dark pixels sit where its orientation and its anchor put them.
+// At a ^FT, the base's row of dots is the point's: the scans of
+// testdata/visual/ft_shapes and turned_barcodes show an upright barcode end on
+// the point's row, and one turned R start on the point's column. No scan shows
+// the base side of a barcode turned B: its one dot to the right follows the
+// rule, not a print.
 func TestBarcodePlacement(t *testing.T) {
 	tests := []struct {
 		fields                 string
@@ -683,19 +688,28 @@ func TestBarcodePlacement(t *testing.T) {
 		{`^FO300,300^BCR,80,N,N,N^FD12345678^FS`, 300, 379, 300, 545},
 		{`^FO300,300^BCI,80,N,N,N^FD12345678^FS`, 300, 545, 300, 379},
 		{`^FO300,300^BCB,80,N,N,N^FD12345678^FS`, 300, 379, 300, 545},
-		{`^FT300,600^BCN,80,N,N,N^FD12345678^FS`, 300, 545, 520, 599},
+		{`^FT300,600^BCN,80,N,N,N^FD12345678^FS`, 300, 545, 521, 600},
 		{`^FT300,600^BCR,80,N,N,N^FD12345678^FS`, 300, 379, 600, 845},
 		{`^FT300,600^BCI,80,N,N,N^FD12345678^FS`, 54, 299, 600, 679},
-		{`^FT300,600^BCB,80,N,N,N^FD12345678^FS`, 220, 299, 354, 599},
+		{`^FT300,600^BCB,80,N,N,N^FD12345678^FS`, 221, 300, 354, 599},
 		{`^FWR^FO300,300^BC,80,N,N,N^FD12345678^FS`, 300, 379, 300, 545},
 		{`^FWR^FO300,300^BCN,80,N,N,N^FD12345678^FS`, 300, 545, 300, 379},
 		{`^FWI^FT300,600^BC,80,N,N,N^FD12345678^FS`, 54, 299, 600, 679},
+		// Right justified (z 1): the right side of the bars is at the point.
+		{`^FO300,300,1^BCN,80,N,N,N^FD12345678^FS`, 54, 299, 300, 379},
+		{`^FO300,300,1^BCR,80,N,N,N^FD12345678^FS`, 220, 299, 300, 545},
+		{`^FT300,600,1^BCN,80,N,N,N^FD12345678^FS`, 54, 299, 521, 600},
+		{`^FT300,600,1^BCR,80,N,N,N^FD12345678^FS`, 300, 379, 354, 599},
+		{`^FT300,600,1^BCI,80,N,N,N^FD12345678^FS`, 300, 545, 600, 679},
+		{`^FT300,600,1^BCB,80,N,N,N^FD12345678^FS`, 221, 300, 600, 845},
+		{`^FT200,150,1^BY2,3^BKN,N,80,N^FD123^FS`, 74, 199, 71, 150},
+		{`^FO300,300,1^BD4^FDMADE UP^FS`, 90, 299, 300, 500},
 		{`^FWR^FO300,300^B7,6,2,4^FDHELLO WORLD 12345^FS`, 300, 329, 300, 573},
 		{`^FO300,1180^BCN,80,N,N,N^FD12345678^FS`, 300, 545, 1180, 1217},
 		// A MaxiCode prints 210 by 201 dots at 203 dpi, from the field's
 		// position: the scan of testdata/visual/turned_barcodes shows both.
 		{`^FO100,100^BD4^FDMADE UP^FS`, 100, 309, 100, 300},
-		{`^FT100,500^BD4^FDMADE UP^FS`, 100, 309, 299, 499},
+		{`^FT100,500^BD4^FDMADE UP^FS`, 100, 309, 300, 500},
 		// A QR code prints no quiet zone: its first module is at the point.
 		{`^FO300,300^BQN,2,3^FDMA,HELLO^FS`, 300, 362, 300, 362},
 	}
@@ -707,6 +721,98 @@ func TestBarcodePlacement(t *testing.T) {
 				t.Errorf("dark pixels %v, want %v", got, want)
 			}
 		})
+	}
+}
+
+// A shape's dark pixels sit where its anchor puts them: ^FO positions the top
+// left corner of its box, ^FT the bottom left corner, with its last row on the
+// point's row, and right justification (z 1) the right corner instead. ^FW
+// does not turn a shape. The scan of testdata/visual/ft_shapes shows each
+// anchor, and each row of a diagonal: ^GD R leans as "/", t dots a row.
+func TestShapePlacement(t *testing.T) {
+	tests := []struct {
+		fields                 string
+		xmin, xmax, ymin, ymax int
+	}{
+		{`^FO100,300^GB120,60,4^FS`, 100, 219, 300, 359},
+		{`^FT100,300^GB120,60,4^FS`, 100, 219, 241, 300},
+		{`^FO400,300,1^GB120,60,4^FS`, 280, 399, 300, 359},
+		{`^FT400,300,1^GB120,60,4^FS`, 280, 399, 241, 300},
+		{`^FWR^FT100,300^GB120,60,4^FS`, 100, 219, 241, 300},
+		{`^FT100,300^GB200,0,3^FS`, 100, 299, 298, 300},
+		{`^FO100,300^GC80,4^FS`, 100, 180, 300, 380},
+		{`^FT100,300^GC80,4^FS`, 100, 180, 221, 301},
+		{`^FT400,300,1^GC80,4^FS`, 320, 400, 221, 301},
+		{`^FO100,300^GD100,60,4,B,R^FS`, 101, 202, 300, 359},
+		{`^FT100,300^GD100,60,4,B,R^FS`, 101, 202, 241, 300},
+		{`^FT100,300^GD100,60,4,B,L^FS`, 101, 202, 241, 300},
+		{`^FO100,300^GE120,60,4^FS`, 100, 220, 300, 360},
+		{`^FT100,300^GE120,60,4^FS`, 100, 220, 241, 301},
+		{`^FO100,300^GFA,8,8,1,FF818181818181FF^FS`, 100, 107, 300, 307},
+		{`^FT100,300^GFA,8,8,1,FF818181818181FF^FS`, 100, 107, 293, 300},
+		{`^FT400,300,1^GFA,8,8,1,FF818181818181FF^FS`, 392, 399, 293, 300},
+		{`^FWR^FO100,300^GFA,8,8,1,FF818181818181FF^FS`, 100, 107, 300, 307},
+		// The image area is the graphic's count of bytes, so a graphic that
+		// holds fewer bytes than its count ends above the point, and a last
+		// row that is not full counts as a row.
+		{`^FT100,300^GFA,8,8,1,FF^FS`, 100, 107, 293, 293},
+		{`^FT100,300^GFA,3,3,2,FFFFFF^FS`, 100, 115, 299, 300},
+		// A graphic is cut at the label's edges from where its anchor puts it.
+		{`^FO812,100,1^GFA,2,2,2,FFFF^FS`, 796, 811, 100, 100},
+		{`^FT4,20,1^GFA,2,2,2,FFFF^FS`, 0, 3, 20, 20},
+	}
+	for _, tt := range tests {
+		t.Run(tt.fields, func(t *testing.T) {
+			got := darkBounds(t, "^XA"+tt.fields+"^XZ")
+			want := image.Rect(tt.xmin, tt.ymin, tt.xmax+1, tt.ymax+1)
+			if got != want {
+				t.Errorf("dark pixels %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// Each row of a diagonal is t dots wide, where the scan of
+// testdata/visual/ft_shapes shows a Zebra print ^GD64,40,4: R leans as "/"
+// and L as "\".
+func TestDiagonalLineRows(t *testing.T) {
+	tests := []struct {
+		lean       string
+		row, start int
+	}{
+		{"R", 0, 63},
+		{"R", 1, 61},
+		{"R", 20, 31},
+		{"R", 39, 1},
+		{"L", 0, 1},
+		{"L", 1, 3},
+		{"L", 20, 33},
+		{"L", 39, 63},
+	}
+	for _, tt := range tests {
+		t.Run(fmt.Sprintf("%s row %d", tt.lean, tt.row), func(t *testing.T) {
+			img := renderLabel(t, "^XA^FO100,100^GD64,40,4,B,"+tt.lean+"^FS^XZ")
+			got := inkBounds(cropImage(img, image.Rect(0, 100+tt.row, 812, 101+tt.row)))
+			if want := image.Rect(100+tt.start, 100+tt.row, 104+tt.start, 101+tt.row); got != want {
+				t.Errorf("dark pixels %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// A built graphic that sets no count of bytes is as tall as the bytes it
+// holds: at a ^FT, its last row is the point's row. A parsed graphic always
+// has a count, which the parser takes from its data.
+func TestGraphicWithNoCountSitsOnItsTypesetPoint(t *testing.T) {
+	label := zpl.NewLabel().
+		Add(zpl.NewFieldTypeset(100, 300)).
+		Add(&zpl.GraphicField{Format: zpl.GraphicFieldASCII, BytesPerRow: 1, Data: "FF81"})
+	img, err := New(zpl.DPI203).WithSize(812, 1218).Render(label)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	if got, want := inkBounds(img), image.Rect(100, 299, 108, 301); got != want {
+		t.Errorf("dark pixels %v, want %v", got, want)
 	}
 }
 

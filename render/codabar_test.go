@@ -136,7 +136,7 @@ func TestCodabarWideBar(t *testing.T) {
 // The bars of A123A, with 2-dot narrow and 6-dot wide elements, are 126 dots
 // long. A height of 0 uses the ^BY height, and 100 when that is 0 too. ^FO
 // gives the top left corner of the bars, turned or not, and ^FT the left end
-// of their base.
+// of their base, which is on the point's row.
 func TestCodabarBars(t *testing.T) {
 	tests := []struct {
 		src  string
@@ -145,7 +145,7 @@ func TestCodabarBars(t *testing.T) {
 		{"^XA^FO40,20^BKN,N,0,N^FD123^FS^XZ", image.Rect(40, 20, 166, 120)},
 		{"^XA^FO40,20^BY2,3,40^BKN,N,0,N^FD123^FS^XZ", image.Rect(40, 20, 166, 60)},
 		{"^XA^FO40,20^BY2,3,0^BKN,N,0,N^FD123^FS^XZ", image.Rect(40, 20, 166, 120)},
-		{"^XA^FT40,150^BY2,3^BKN,N,80,N^FD123^FS^XZ", image.Rect(40, 70, 166, 150)},
+		{"^XA^FT40,150^BY2,3^BKN,N,80,N^FD123^FS^XZ", image.Rect(40, 71, 166, 151)},
 		{"^XA^FO40,20^BY2,3^BKR,N,80,N^FD123^FS^XZ", image.Rect(40, 20, 120, 146)},
 		{"^XA^FWR^FO40,20^BY2,3^BK,N,80,N^FD123^FS^XZ", image.Rect(40, 20, 120, 146)},
 	}

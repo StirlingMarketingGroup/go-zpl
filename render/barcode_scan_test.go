@@ -535,6 +535,39 @@ func TestTurnedBarcodesScan(t *testing.T) {
 	}
 }
 
+// The two Code 128s of testdata/visual/ft_shapes read back from the bars'
+// own boxes, which right justification puts left of each field's point.
+func TestFTShapesBarcodesScan(t *testing.T) {
+	zplData, err := os.ReadFile(filepath.Join("..", "testdata", "visual", "ft_shapes", "label.zpl"))
+	if err != nil {
+		t.Fatalf("read zpl: %v", err)
+	}
+	img := renderLabel(t, string(zplData))
+
+	tests := []struct {
+		name string
+		crop image.Rectangle
+	}{
+		{"FO1-BC", image.Rect(396, 730, 510, 770)},
+		{"FT1-BC", image.Rect(86, 831, 200, 871)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// A reader needs white around the symbol.
+			onWhite := image.NewRGBA(tt.crop.Inset(-16))
+			draw.Draw(onWhite, onWhite.Bounds(), image.White, image.Point{}, draw.Src)
+			draw.Draw(onWhite, tt.crop, img, tt.crop.Min, draw.Src)
+			got, err := decodeCode128(onWhite)
+			if err != nil {
+				t.Fatalf("decode crop %v: %v", tt.crop, err)
+			}
+			if got != "Z1" {
+				t.Errorf("read %q, want %q", got, "Z1")
+			}
+		})
+	}
+}
+
 // decodePDF417 reads the PDF417 symbol in an image with ZXingReader, the
 // command of zxing-cpp, and returns the data the symbol holds. It skips the
 // test when the command is not installed. In CI it fails the test instead:

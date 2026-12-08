@@ -164,7 +164,7 @@ func FuzzFieldDataReadsBack(f *testing.F) {
 	f.Add("_41", byte('4'))
 	f.Add("caf\xe9 \x00\x7f", byte(0xe9))
 	f.Fuzz(func(t *testing.T, data string, indicator byte) {
-		escaped := encodeHexEscapes(data, indicator, defaultPrefixes)
+		escaped := encodeHexEscapes(data, indicator, defaultCharacters)
 		if got := decodeHexEscapes(escaped, indicator); got != data {
 			t.Fatalf("data %q with indicator %q is written as %q and reads back as %q", data, indicator, escaped, got)
 		}

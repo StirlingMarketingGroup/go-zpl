@@ -79,8 +79,6 @@
 //     (issue 69).
 //   - A ^FT that leaves a coordinate out is drawn with that coordinate at 0,
 //     not after the field before it (issue 88).
-//   - ^CD is not read: a label that changes the parameter delimiter is drawn
-//     wrongly (issue 63).
 //   - ^MU is not read: a label written in inches or millimetres is drawn as
 //     if its numbers were dots (issue 91).
 //   - Text is read as code page 850 under ^CI0 to ^CI13, as Windows-1252

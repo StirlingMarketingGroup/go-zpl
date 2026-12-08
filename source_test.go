@@ -471,6 +471,8 @@ func TestFieldFont(t *testing.T) {
 		{"^A applies to its own field", "^XA^CF0,60^FO0,0^A0N,20,20^FDA^FS^FO0,40^FDB^FS^XZ", []ScalableFont{{Font0, OrientationNormal, 20, 20}, {Font0, OrientationNormal, 60, 0}}},
 		{"^A with no font letter", "^XA^CFD,40^FO0,0^A,50,50^FDa^FS^XZ", []ScalableFont{{FontD, OrientationNormal, 50, 50}}},
 		{"^A@", "^XA^CF0,40^FO0,0^A@R,50,50,E:F.TTF^FDa^FS^XZ", []ScalableFont{{'@', OrientationRotated90, 50, 50}}},
+		{"^A@ under another delimiter", "^XA^CD;^CF0;40^FO0;0^A@R;50;50;E:F.TTF^FDa^FS^XZ", []ScalableFont{{'@', OrientationRotated90, 50, 50}}},
+		{"^A@ where the delimiter is @", "^XA^CD@^CF0@40^FO0@0^A@R@50@50@E:F.TTF^FDa^FS^XZ", []ScalableFont{{'@', OrientationRotated90, 50, 50}}},
 
 		{"^CF", "^XA^CFB,20,10^FO0,0^FDA^FS^XZ", []ScalableFont{{FontB, OrientationNormal, 20, 10}}},
 		{"^CF with a lower-case letter", "^XA^CFd,36,20^FO0,0^FDA^FS^XZ", []ScalableFont{{FontD, OrientationNormal, 36, 20}}},
@@ -544,6 +546,25 @@ func TestFieldFontAfterEdit(t *testing.T) {
 	fields = spanlessFields(t, label)
 	if len(fields) != 2 || fields[0].Data != "Added" || fields[0].Font != want || fields[1].Font != want {
 		t.Fatalf("after InsertField(0), %q has the fields %+v", label.ZPL(), fields)
+	}
+}
+
+// Fields reads where a field is and what font it has with the delimiter in
+// force.
+func TestFieldsAfterDelimiterChange(t *testing.T) {
+	src := "^XA^CD;^CF0;40;20^FWR^CI27;1;2^FO10;20^A0N;30;25^FDa^FS^FT5;6^TBI;100;50^FDb^FS^FO7;8^FDc^FS^XZ"
+	got, want := mustParse(t, src).Fields(), mustParse(t, strings.ReplaceAll(src, ";", ",")).Fields()
+	for i := range got {
+		got[i].ZPL = strings.ReplaceAll(got[i].ZPL, ";", ",")
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("fields\n got %#v\nwant %#v", got, want)
+	}
+	if len(got) != 3 {
+		t.Fatalf("got %d fields, want 3", len(got))
+	}
+	if first := got[0]; first.X != 10 || first.Y != 20 || first.CharacterSet != 27 || first.Font != (ScalableFont{Font0, OrientationNormal, 30, 25}) {
+		t.Errorf("first field %#v", first)
 	}
 }
 
@@ -810,7 +831,7 @@ func TestSetFieldData(t *testing.T) {
 			name:    "caret in force without ^FH",
 			src:     "^XA^CC!!FO0,0!FDHi!FS!XZ",
 			data:    "A!B",
-			wantErr: "cannot hold !",
+			wantErr: "cannot hold '!'",
 		},
 		{
 			name: "^ is data after ^CC",
@@ -822,7 +843,7 @@ func TestSetFieldData(t *testing.T) {
 			name:    "caret changed inside the field",
 			src:     "^XA^FO0,0^CC!!FDHi!FS!XZ",
 			data:    "A!B",
-			wantErr: "cannot hold !",
+			wantErr: "cannot hold '!'",
 		},
 		{
 			name: "prefixes in force are escaped with ^FH",
@@ -834,13 +855,13 @@ func TestSetFieldData(t *testing.T) {
 			name:    "escape would hold a caret that is the ^FH indicator",
 			src:     "^XA^CC__FO0,0_FH_FDold_FS_XZ",
 			data:    "a\nb",
-			wantErr: "would hold the caret _",
+			wantErr: "would hold the caret '_'",
 		},
 		{
 			name:    "escape would hold a caret that is a hex digit",
 			src:     "^XA^CCAAFO0,0AFHAFDoldAFSAXZ",
 			data:    "a\nb",
-			wantErr: "would hold the caret A",
+			wantErr: "would hold the caret 'A'",
 		},
 		{
 			name: "no escape to write after ^CC made the caret the ^FH indicator",
@@ -991,6 +1012,7 @@ func TestDeleteField(t *testing.T) {
 		{name: "caret changed", src: "^XA^CC!!FO0,0!FDA!FS!FO0,10!FDB!FS!XZ", index: 1, want: "^XA^CC!!FO0,0!FDA!FS!XZ"},
 		{name: "prefix change inside it stays", src: "^XA^FO0,0^CC!!FDA!FS!FO0,10!FDB!FS!XZ", index: 0, want: "^XA^CC!!FO0,10!FDB!FS!XZ"},
 		{name: "binary graphic that holds ^ and ~", src: "^XA^FO0,0^GFB,4,4,1,A^~B^FS^FO0,20^FDName^FS^XZ", index: 0, want: "^XA^FO0,20^FDName^FS^XZ"},
+		{name: "DataMatrix escape parameter, delimiter changed", src: "^XA^CD;^FO0;0^BXN;3;200;;;;~^FD1^FS^FO5;5^FDB^FS^XZ", index: 0, want: "^XA^CD;^FO5;5^FDB^FS^XZ"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1002,6 +1024,19 @@ func TestDeleteField(t *testing.T) {
 				t.Fatalf("ZPL\n got %q\nwant %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// A ^CD inside the deleted field stays, so the field after it is read where
+// it was.
+func TestDeleteFieldKeepsDelimiterChange(t *testing.T) {
+	label := mustParse(t, "^XA^FO0,0^CD;^FDA^FS^FO1;2^FDB^FS^XZ")
+	if err := label.DeleteField(0); err != nil {
+		t.Fatal(err)
+	}
+	fields := label.Fields()
+	if label.ZPL() != "^XA^CD;^FO1;2^FDB^FS^XZ" || len(fields) != 1 || fields[0].X != 1 || fields[0].Y != 2 {
+		t.Fatalf("after DeleteField %q, fields %#v", label.ZPL(), fields)
 	}
 }
 
@@ -1029,6 +1064,7 @@ func TestDeleteFieldBetweenCommentAndControlCommand(t *testing.T) {
 func TestInsertField(t *testing.T) {
 	src := "^XA^FO0,0^FDA^FS^FO0,10^FDB^FS^XZ"
 	bang := "^XA^CC!!FO0,0!FDA!FS!XZ"
+	semicolon := "^XA^CD;^FO0;0^FDA^FS^XZ"
 	text := []Command{NewFieldOrigin(1, 1), NewFieldData("Z")}
 	box := []Command{NewFieldOrigin(8, 9), NewGraphicBox(4, 5, 1)}
 	tests := []struct {
@@ -1115,6 +1151,111 @@ func TestInsertField(t *testing.T) {
 			cmds:  text,
 			want:  "^XA^FO0,0^FDA^FS^CC!!FO1,1!FDZ!FS",
 		},
+		{
+			name:  "start, delimiter changed",
+			src:   semicolon,
+			index: 0,
+			cmds:  text,
+			want:  "^XA^CD;^FO1;1^FDZ^FS^FO0;0^FDA^FS^XZ",
+		},
+		{
+			name:  "end, delimiter changed",
+			src:   semicolon,
+			index: 1,
+			cmds:  text,
+			want:  "^XA^CD;^FO0;0^FDA^FS^FO1;1^FDZ^FS^XZ",
+		},
+		{
+			name:  "box gets separator, delimiter changed",
+			src:   semicolon,
+			index: 1,
+			cmds:  box,
+			want:  "^XA^CD;^FO0;0^FDA^FS^FO8;9^GB4;5;1;B;0^FS^XZ",
+		},
+		{
+			name:  "field data keeps its commas, delimiter changed",
+			src:   semicolon,
+			index: 1,
+			cmds:  []Command{NewFieldOrigin(1, 2), NewFieldData("a,b;c")},
+			want:  "^XA^CD;^FO0;0^FDA^FS^FO1;2^FDa,b;c^FS^XZ",
+		},
+		{
+			name:  "a QR code keeps the comma after its switches",
+			src:   semicolon,
+			index: 1,
+			cmds:  []Command{NewFieldOrigin(1, 2), NewBarcodeQR("x", 3)},
+			want:  "^XA^CD;^FO0;0^FDA^FS^FO1;2^BQN;2;3^FDMA,x^FS^XZ",
+		},
+		{
+			name:  "an ASCII graphic keeps the commas in its data",
+			src:   semicolon,
+			index: 1,
+			cmds:  []Command{NewFieldOrigin(8, 9), NewGraphicFieldASCII(2, "F,F,")},
+			want:  "^XA^CD;^FO0;0^FDA^FS^FO8;9^GFA;2;2;2;F,F,^FS^XZ",
+		},
+		{
+			name:  "a binary graphic keeps its bytes",
+			src:   semicolon,
+			index: 1,
+			cmds:  []Command{NewFieldOrigin(8, 9), NewGraphicFieldBinary(1, []byte(",;"))},
+			want:  "^XA^CD;^FO0;0^FDA^FS^FO8;9^GFB;2;2;1;,;^FS^XZ",
+		},
+		{
+			name:  "a comment and a hex indicator keep their commas",
+			src:   semicolon,
+			index: 1,
+			cmds:  []Command{NewFieldOrigin(1, 2), rawCommand("^FX a, b"), rawCommand("^FH,"), rawCommand("^FD,41")},
+			want:  "^XA^CD;^FO0;0^FDA^FS^FO1;2^FX a, b^FH,^FD,41^FS^XZ",
+		},
+		{
+			name:  "text after ^FS keeps its commas and the delimiter",
+			src:   semicolon,
+			index: 1,
+			cmds:  []Command{NewFieldOrigin(1, 2), rawCommand("^FDZ^FS // a, b; c")},
+			want:  "^XA^CD;^FO0;0^FDA^FS^FO1;2^FDZ^FS // a, b; c^XZ",
+		},
+		{
+			name:  "a font file command keeps its @",
+			src:   semicolon,
+			index: 1,
+			cmds:  []Command{NewFieldOrigin(1, 2), rawCommand("^A@N,30,30,E:F.TTF"), NewFieldData("Z")},
+			want:  "^XA^CD;^FO0;0^FDA^FS^FO1;2^A@N;30;30;E:F.TTF^FDZ^FS^XZ",
+		},
+		{
+			name:  "after a block that only changes the delimiter",
+			src:   "^XA^CD;^XZ^XA^FO0;0^FDA^FS^XZ",
+			index: 1,
+			cmds:  text,
+			want:  "^XA^CD;^XZ^XA^FO0;0^FDA^FS^FO1;1^FDZ^FS^XZ",
+		},
+		{
+			name:  "all three characters changed",
+			src:   "^XA^CC!!CT+!CD;!FO0;0!FDA!FS!XZ",
+			index: 1,
+			cmds:  box,
+			want:  "^XA^CC!!CT+!CD;!FO0;0!FDA!FS!FO8;9!GB4;5;1;B;0!FS!XZ",
+		},
+		{
+			name:  "block with no ^XZ after a delimiter change",
+			src:   "^XA^FO0,0^FDA^FS^CD;",
+			index: 1,
+			cmds:  text,
+			want:  "^XA^FO0,0^FDA^FS^CD;^FO1;1^FDZ^FS",
+		},
+		{
+			name:  "before a field that changes the delimiter inside itself",
+			src:   "^XA^FO0,0^CD;^FDA^FS^XZ",
+			index: 0,
+			cmds:  text,
+			want:  "^XA^FO1,1^FDZ^FS^FO0,0^CD;^FDA^FS^XZ",
+		},
+		{
+			name:  "after a field that changes the delimiter inside itself",
+			src:   "^XA^FO0,0^CD;^FDA^FS^XZ",
+			index: 1,
+			cmds:  text,
+			want:  "^XA^FO0,0^CD;^FDA^FS^FO1;1^FDZ^FS^XZ",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1131,8 +1272,10 @@ func TestInsertField(t *testing.T) {
 
 // Every field this package can generate goes into a parsed label as one
 // field, reads back with its data, and comes out again without a trace.
+// Under another delimiter the label reads the same commands.
 func TestInsertFieldReadsBack(t *testing.T) {
 	src := "^XA^CF0,30^FO0,0^FDnext^FS^XZ"
+	otherSrc := "^XA^CD;^CF0;30^FO0;0^FDnext^FS^XZ"
 	tests := []struct {
 		name     string
 		field    Command
@@ -1172,11 +1315,29 @@ func TestInsertFieldReadsBack(t *testing.T) {
 			if want := "^FO5,5" + tt.field.ZPL(); !strings.HasPrefix(fields[0].ZPL, want) {
 				t.Fatalf("inserted field %q, want it to start with %q", fields[0].ZPL, want)
 			}
+			other := mustParse(t, otherSrc)
+			if err := other.InsertField(0, NewFieldOrigin(5, 5), tt.field); err != nil {
+				t.Fatal(err)
+			}
+			// Each comma of the field is now the delimiter, but for the ones in
+			// its data. The parser builds no command for some of these fields,
+			// so only their text shows it.
+			inserted := other.Fields()[0]
+			if other.generatedZPL() != label.generatedZPL() || inserted.Data != tt.wantData ||
+				strings.ReplaceAll(inserted.ZPL, ";", ",") != fields[0].ZPL || strings.Count(inserted.ZPL, ",") != strings.Count(tt.wantData, ",") {
+				t.Fatalf("under another delimiter the field is %q with data %q, and the label generates %q, want %q", inserted.ZPL, inserted.Data, other.generatedZPL(), label.generatedZPL())
+			}
 			if err := label.DeleteField(0); err != nil {
+				t.Fatal(err)
+			}
+			if err := other.DeleteField(0); err != nil {
 				t.Fatal(err)
 			}
 			if got := label.ZPL(); got != src {
 				t.Errorf("ZPL after the delete\n got %q\nwant %q", got, src)
+			}
+			if got := other.ZPL(); got != otherSrc {
+				t.Errorf("ZPL after the delete\n got %q\nwant %q", got, otherSrc)
 			}
 		})
 	}
@@ -1198,6 +1359,8 @@ func TestInsertFieldRefused(t *testing.T) {
 	// Its count would take the ^FS and the start of the next field as data.
 	short := NewGraphicFieldBinary(1, []byte("X"))
 	short.DataBytes = 8
+	aztec := NewBarcodeAztec("1", 3)
+	aztec.SymbolID = "a;b"
 	tests := []struct {
 		name    string
 		src     string
@@ -1251,32 +1414,93 @@ func TestInsertFieldRefused(t *testing.T) {
 			name:    "data that holds the caret in force",
 			src:     "^XA^CC!!FO0,0!FDA!FS!XZ",
 			cmds:    []Command{NewFieldOrigin(0, 0), NewFieldData("Hi!")},
-			wantErr: "cannot hold !",
+			wantErr: "cannot hold '!'",
 		},
 		{
 			name:    "data that holds the tilde in force",
 			src:     "^XA^CC!!CT+!FO0,0!FDA!FS!XZ",
 			index:   1,
 			cmds:    []Command{NewFieldOrigin(1, 2), NewFieldData("Dock + 4")},
-			wantErr: "cannot hold +",
+			wantErr: "cannot hold '+'",
 		},
 		{
 			name:    "a hex escape that holds the caret in force",
 			src:     "^XA^CCAAFO0,0AFDoldAFSAXZ",
 			cmds:    []Command{NewFieldOrigin(0, 0), NewFieldData("a\nb")},
-			wantErr: "cannot hold A",
+			wantErr: "cannot hold 'A'",
 		},
 		{
 			name:    "a hex escape that holds the tilde in force",
 			src:     "^XA^CT5^FO0,0^FDA^FS^XZ",
 			cmds:    []Command{NewFieldOrigin(0, 0), NewFieldData("a^b")},
-			wantErr: "cannot hold 5",
+			wantErr: "cannot hold '5'",
 		},
 		{
 			name:    "a command that changes the prefixes",
 			src:     src,
 			cmds:    []Command{NewFieldOrigin(0, 0), rawCommand("^FXx^CC!")},
-			wantErr: "^CC or ^CT",
+			wantErr: "^CC, ^CT or ^CD",
+		},
+		{
+			name:    "a command that changes the delimiter",
+			src:     src,
+			cmds:    []Command{NewFieldOrigin(0, 0), rawCommand("^FXx^CD;")},
+			wantErr: "^CC, ^CT or ^CD",
+		},
+		{
+			name:    "a command that changes the delimiter, by the control form",
+			src:     src,
+			cmds:    []Command{NewFieldOrigin(0, 0), rawCommand("^FXx~CD;")},
+			wantErr: "^CC, ^CT or ^CD",
+		},
+		{
+			name:    "a parameter that holds the delimiter in force",
+			src:     "^XA^CD;^FO0;0^FDA^FS^XZ",
+			cmds:    []Command{NewFieldOrigin(0, 0), aztec},
+			wantErr: "a parameter of the new field, as written, cannot hold ';'",
+		},
+		{
+			name:    "a number that holds the delimiter in force",
+			src:     "^XA^CD1^FO0102^FDA^FS^XZ",
+			cmds:    []Command{NewFieldOrigin(1, 2), NewFieldData("Z")},
+			wantErr: "a parameter of the new field, as written, cannot hold '1'",
+		},
+		{
+			name:    "a graphic header that holds the delimiter in force",
+			src:     "^XA^CDA^FDx^FS^XZ",
+			cmds:    []Command{NewFieldOrigin(1, 2), NewGraphicFieldASCII(1, "FF")},
+			wantErr: "a parameter of the new field, as written, cannot hold 'A'",
+		},
+		{
+			name:    "a delimiter that is the caret in force",
+			src:     "^XA^CD^^FDA^FS^XZ",
+			cmds:    []Command{NewFieldOrigin(1, 2), NewFieldData("Z")},
+			wantErr: "would not read the new field",
+		},
+		{
+			name:    "a delimiter that is the tilde in force",
+			src:     "^XA^CD~^FDA^FS^XZ",
+			cmds:    []Command{NewFieldOrigin(1, 2), NewFieldData("Z")},
+			wantErr: "would not read the new field",
+		},
+		{
+			name:    "a ^A with no font letter where the delimiter is @",
+			src:     "^XA^CD@^FDx^FS^XZ",
+			cmds:    []Command{rawCommand("^A,30,25^FDy^FS")},
+			wantErr: "would not read the new field",
+		},
+		{
+			name:    "a binary graphic where the delimiter is the caret in force",
+			src:     "^XA^CD^^FDA^FS^XZ",
+			cmds:    []Command{NewGraphicFieldBinary(1, []byte("AB"))},
+			wantErr: "would not read the new field",
+		},
+		{
+			name:    "after a ^CD that has no character yet",
+			src:     "^XA^FO0,0^FDA^FS^CD",
+			index:   1,
+			cmds:    []Command{NewFieldOrigin(1, 2), NewFieldData("Z")},
+			wantErr: "would not read the new field",
 		},
 		{
 			name:    "after a ^CC that has no character yet",
@@ -1324,6 +1548,9 @@ func FuzzEditFields(f *testing.F) {
 	f.Add("^XA^CC!!CT+!FO0,0!FDA!FS!XZ", "Dock 4!", 1)                // data that holds the caret in force
 	f.Add("^XA^FO0,0^FDA^FS^XZ", "a^b~c\x1e", 1)                      // data that a command writes as hex escapes
 	f.Add("^XA^CC!!FO0,0!FDA!FS!XZ", "a^b", 0)                        // data that holds ^ after the caret changed
+	f.Add("^XA^CD;^FO0;0^FDA^FS^XZ", "a;b,c", 1)                      // data that holds the delimiter in force and a comma
+	f.Add("^XA^CD1^FO0102^FDA^FS^XZ", "x", 0)                         // a delimiter that the numbers of the new field hold
+	f.Add("^XA^FO0,0^FDA^FS^CD", "x", 1)                              // a ^CD with no character yet
 	f.Fuzz(func(t *testing.T, src, data string, index int) {
 		// Each edit starts from its own parse of the labels.
 		labels, forDelete, forInsert := mustParseAll(t, src), mustParseAll(t, src), mustParseAll(t, src)
@@ -1378,12 +1605,14 @@ func FuzzEditFields(f *testing.F) {
 			if len(after) != len(before)+1 || !slices.Equal(slices.Delete(slices.Clone(after), index, index+1), before) {
 				t.Fatalf("InsertField(%d, %q) on %q left %q", index, data, part, label.ZPL())
 			}
-			// The new field reads as it was written, but for its prefixes. A
-			// command writes no other ^: one in its data is a hex escape.
+			// The new field reads as it was written, but for its caret and its
+			// delimiter. A command writes no other ^: one in its data is a hex
+			// escape.
 			field := after[index]
 			caret := field.ZPL[:1]
-			if want := strings.ReplaceAll("^FO1,2"+NewFieldData(data).ZPL(), "^", caret); field.ZPL != want || field.Data != data {
-				t.Fatalf("InsertField(%d, %q) on %q wrote the field as %q with data %q", index, data, part, field.ZPL, field.Data)
+			afterDelimiter := "2" + strings.ReplaceAll(NewFieldData(data).ZPL(), "^", caret)
+			if rest, ok := strings.CutPrefix(field.ZPL, caret+"FO1"); !ok || rest == "" || rest[1:] != afterDelimiter || field.Data != data || field.X != 1 || field.Y != 2 {
+				t.Fatalf("InsertField(%d, %q) on %q wrote the field as %q with data %q at %d,%d", index, data, part, field.ZPL, field.Data, field.X, field.Y)
 			}
 		}
 	})

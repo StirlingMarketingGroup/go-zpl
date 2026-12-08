@@ -48,11 +48,14 @@
 //     barcodes, and graphic symbols (^GS), are not drawn. In a built label
 //     they draw nothing. In a parsed label the data of each is drawn as text
 //     (issues 44 to 47).
-//   - A Code 128 barcode (^BC) is always drawn upright, and ^FW turns no
-//     barcode (issue 72).
 //   - Code 128 modes U and D are drawn as mode N (issue 68).
+//   - A Code 128's interpretation line is sized by the bar height, not by
+//     the module width, and a ^A before the ^BC does not change its font
+//     (issue 121).
 //   - A QR code (^BQ) with manual data input or mixed mode is drawn with its
 //     switch characters as data (issue 80).
+//   - A QR code at a ^FT is drawn with its base on the point. A Zebra
+//     printed one 5.7 dots higher (issue 122).
 //   - A compressed binary graphic (^GFC) is not drawn: Zebra has not
 //     published its compression (issue 86). Neither is a graphic recalled
 //     with ^XG or ^IM (issue 48).
@@ -73,7 +76,7 @@
 //     (issue 69).
 //   - A ^FT that leaves a coordinate out is drawn with that coordinate at 0,
 //     not after the field before it (issue 88).
-//   - ^FT places only text. A barcode, a box and a graphic under ^FT are
+//   - ^FT places only text and barcodes. A box and a graphic under ^FT are
 //     drawn from that point down, as under ^FO: a Zebra prints them above
 //     it (issue 104).
 //   - ^MU is not read: a label written in inches or millimetres is drawn as
@@ -116,8 +119,8 @@ const MaxDots = 100_000_000
 type Renderer struct {
 	// DPI is the printer resolution (203, 300, or 600 dots per inch); zero means
 	// DPI203. It sizes the default 4×6 inch canvas when neither the renderer nor
-	// the label sets a size; ZPL coordinates are already in dots and are not
-	// scaled.
+	// the label sets a size, and a MaxiCode (^BD), which has a fixed size in
+	// millimetres. ZPL coordinates are already in dots and are not scaled.
 	DPI zpl.DPI
 
 	// Width is the label width in dots. If zero, uses the label's configured width.
@@ -212,6 +215,7 @@ func (r *Renderer) Render(label *zpl.Label) (image.Image, error) {
 	if err != nil {
 		return nil, err
 	}
+	canvas.dpi = dpi
 
 	// Apply label home offset (^LH) unless ignored
 	// By default, offsets are applied (IgnoreLabelHome = false)
@@ -325,6 +329,9 @@ type canvas struct {
 	// Label home offset (set by ^LH)
 	homeX int
 	homeY int
+
+	// The printer's resolution. A MaxiCode has a fixed size in millimetres.
+	dpi zpl.DPI
 
 	fontMgr *fontManager
 

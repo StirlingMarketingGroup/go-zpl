@@ -2,7 +2,6 @@ package render
 
 import (
 	"image"
-	"image/draw"
 
 	"github.com/skip2/go-qrcode"
 
@@ -48,33 +47,13 @@ func (c *canvas) drawQRCode(bc *zpl.BarcodeQR) {
 		moduleSize = 10
 	}
 
-	// Calculate target size
-	// QR codes have a 4-module quiet zone by default
-	// The size formula is: version*4 + 17 modules (plus quiet zone)
-	qrModules := qr.VersionNumber*4 + 17 + 8 // +8 for quiet zone (4 on each side)
-	targetSize := qrModules * moduleSize
+	// A Zebra prints no quiet zone: the symbol's first module is at the
+	// field's position. A negative size makes each module that many dots.
+	qr.DisableBorder = true
+	qrImg := qr.Image(-moduleSize)
 
-	// Generate the QR code image at target size
-	qrImg := qr.Image(targetSize)
-
-	// Draw the QR code image onto our canvas at the current position
-	x := c.curX
-	y := c.curY
-
-	// Handle orientation by rotating the QR code image if needed
-	var finalImg = qrImg
-	switch bc.Orientation {
-	case zpl.OrientationRotated90: // 90° clockwise
-		finalImg = rotateImage90CW(qrImg)
-	case zpl.OrientationRotated180: // 180°
-		finalImg = rotateImage180(qrImg)
-	case zpl.OrientationRotated270: // 270° clockwise
-		finalImg = rotateImage270CW(qrImg)
-	}
-
-	// Draw onto canvas
-	draw.Draw(c.img, image.Rect(x, y, x+finalImg.Bounds().Dx(), y+finalImg.Bounds().Dy()),
-		finalImg, image.Point{0, 0}, draw.Over)
+	// Zebra's guide gives ^BQ one orientation, normal, and says that ^FW does not turn it.
+	c.drawSymbol(qrImg, zpl.OrientationNormal)
 }
 
 // rotateImage90CW rotates an image 90 degrees clockwise.

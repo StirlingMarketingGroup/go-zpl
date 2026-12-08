@@ -1,8 +1,6 @@
 package render
 
 import (
-	"image"
-	"image/draw"
 	"strings"
 
 	"github.com/boombuler/barcode"
@@ -52,25 +50,7 @@ func (c *canvas) drawDataMatrix(bc *zpl.BarcodeDataMatrix) {
 		return
 	}
 
-	// Get the scaled image
-	dmImg := dm
-
-	// Handle orientation by rotating the image if needed
-	var finalImg image.Image = dmImg
-	switch bc.Orientation {
-	case zpl.OrientationRotated90:
-		finalImg = rotateImage90CW(dmImg)
-	case zpl.OrientationRotated180:
-		finalImg = rotateImage180(dmImg)
-	case zpl.OrientationRotated270:
-		finalImg = rotateImage270CW(dmImg)
-	}
-
-	// Draw onto canvas at current position
-	x := c.curX
-	y := c.curY
-	draw.Draw(c.img, image.Rect(x, y, x+finalImg.Bounds().Dx(), y+finalImg.Bounds().Dy()),
-		finalImg, image.Point{0, 0}, draw.Over)
+	c.drawSymbol(dm, bc.Orientation)
 }
 
 // applyDataMatrixEscapes translates ^BX escapes in a GS1 symbol.

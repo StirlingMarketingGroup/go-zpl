@@ -2,18 +2,13 @@ package render
 
 import (
 	"image"
-	"image/draw"
+	"math"
 	"strings"
 
 	"github.com/StirlingMarketingGroup/go-zpl/internal/maxicode"
 
 	zpl "github.com/StirlingMarketingGroup/go-zpl"
 )
-
-// MaxiCode standard dimensions:
-// - 1 inch square (approximately 25.4mm)
-// - 30 rows, 33 columns of hexagonal modules
-// - Center finder pattern (bullseye)
 
 // scmHeader is the Structured Carrier Message header for UPS MaxiCodes.
 const scmHeader = "[)>\x1e01\x1d"
@@ -52,21 +47,18 @@ func (c *canvas) drawMaxiCode(mc *zpl.BarcodeMaxiCode) {
 		}
 	}
 
-	// Use the library's Draw function which renders proper hexagonal modules
-	// UPS labels have ~224 pixels width for MaxiCode (X=20 to divider at X=244)
-	// MaxiCode is 33 columns, so scale = 224/33 ≈ 6.8, use 7.5 for good fill
-	ctx := grid.Draw(7.5)
+	// A MaxiCode has a size in millimetres, and the library draws it in
+	// millimetres times the number it is given. Its 33 rows of hexagons
+	// run from 0.88 to 27.16 mm across and from 0.76 to 25.96 mm down, on a
+	// canvas with a margin around them. A Zebra prints the hexagons from the
+	// field's position, so the symbol is that part of the canvas.
+	dotsPerMM := float64(c.dpi) / 25.4
+	dots := func(mm float64) int { return int(math.Round(mm * dotsPerMM)) }
+	maxiImg := grid.Draw(dotsPerMM).Image().(*image.RGBA)
+	symbol := maxiImg.SubImage(image.Rect(dots(0.88), dots(0.76), dots(27.16), dots(25.96)))
 
-	// Get the rendered image from the context
-	maxiImg := ctx.Image()
-
-	// Draw the MaxiCode image onto our canvas at the current position
-	x := c.curX
-	y := c.curY
-
-	// The library renders with a white background, so we can just draw it directly
-	draw.Draw(c.img, image.Rect(x, y, x+maxiImg.Bounds().Dx(), y+maxiImg.Bounds().Dy()),
-		maxiImg, image.Point{0, 0}, draw.Over)
+	// ^BD has no orientation, so a MaxiCode is upright under any ^FW.
+	c.drawSymbol(symbol, zpl.OrientationNormal)
 }
 
 // reconstructMaxiCodeData transforms ZPL Mode 2/3 data into the format expected

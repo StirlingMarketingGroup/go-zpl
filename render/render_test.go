@@ -614,7 +614,11 @@ func renderLabel(t *testing.T, src string) image.Image {
 // darkBounds renders one label at 4x6 inches and returns the box around its dark pixels.
 func darkBounds(t *testing.T, src string) image.Rectangle {
 	t.Helper()
-	img := renderLabel(t, src)
+	return inkBounds(renderLabel(t, src))
+}
+
+// inkBounds returns the box around the dark pixels of an image.
+func inkBounds(img image.Image) image.Rectangle {
 	var dark image.Rectangle
 	for y := img.Bounds().Min.Y; y < img.Bounds().Max.Y; y++ {
 		for x := img.Bounds().Min.X; x < img.Bounds().Max.X; x++ {
@@ -666,6 +670,166 @@ func TestFieldPlacement(t *testing.T) {
 				t.Errorf("dark pixels in %v, want %v within 3 dots", got, want)
 			}
 		})
+	}
+}
+
+// A barcode's dark pixels sit where its orientation and its anchor put them.
+func TestBarcodePlacement(t *testing.T) {
+	tests := []struct {
+		fields                 string
+		xmin, xmax, ymin, ymax int
+	}{
+		{`^FO300,300^BCN,80,N,N,N^FD12345678^FS`, 300, 545, 300, 379},
+		{`^FO300,300^BCR,80,N,N,N^FD12345678^FS`, 300, 379, 300, 545},
+		{`^FO300,300^BCI,80,N,N,N^FD12345678^FS`, 300, 545, 300, 379},
+		{`^FO300,300^BCB,80,N,N,N^FD12345678^FS`, 300, 379, 300, 545},
+		{`^FT300,600^BCN,80,N,N,N^FD12345678^FS`, 300, 545, 520, 599},
+		{`^FT300,600^BCR,80,N,N,N^FD12345678^FS`, 300, 379, 600, 845},
+		{`^FT300,600^BCI,80,N,N,N^FD12345678^FS`, 54, 299, 600, 679},
+		{`^FT300,600^BCB,80,N,N,N^FD12345678^FS`, 220, 299, 354, 599},
+		{`^FWR^FO300,300^BC,80,N,N,N^FD12345678^FS`, 300, 379, 300, 545},
+		{`^FWR^FO300,300^BCN,80,N,N,N^FD12345678^FS`, 300, 545, 300, 379},
+		{`^FWI^FT300,600^BC,80,N,N,N^FD12345678^FS`, 54, 299, 600, 679},
+		{`^FWR^FO300,300^B7,6,2,4^FDHELLO WORLD 12345^FS`, 300, 329, 300, 573},
+		{`^FO300,1180^BCN,80,N,N,N^FD12345678^FS`, 300, 545, 1180, 1217},
+		// A MaxiCode prints 210 by 201 dots at 203 dpi, from the field's
+		// position: the scan of testdata/visual/turned_barcodes shows both.
+		{`^FO100,100^BD4^FDMADE UP^FS`, 100, 309, 100, 300},
+		{`^FT100,500^BD4^FDMADE UP^FS`, 100, 309, 299, 499},
+		// A QR code prints no quiet zone: its first module is at the point.
+		{`^FO300,300^BQN,2,3^FDMA,HELLO^FS`, 300, 362, 300, 362},
+	}
+	for _, tt := range tests {
+		t.Run(tt.fields, func(t *testing.T) {
+			got := darkBounds(t, "^XA"+tt.fields+"^XZ")
+			want := image.Rect(tt.xmin, tt.ymin, tt.xmax+1, tt.ymax+1)
+			if got != want {
+				t.Errorf("dark pixels %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// A MaxiCode keeps its size in millimetres, 26.28 by 25.2, at every DPI: 210
+// by 201 dots at 203 dpi. It starts at the field's position.
+func TestMaxiCodeSizeFollowsDPI(t *testing.T) {
+	label, err := zpl.Parse("^XA^FO100,100^BD4^FDMADE UP^FS^XZ")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	for _, dpi := range []zpl.DPI{zpl.DPI203, zpl.DPI300, zpl.DPI600} {
+		t.Run(fmt.Sprintf("%d dpi", dpi), func(t *testing.T) {
+			img, err := New(dpi).WithSize(812, 1218).Render(label)
+			if err != nil {
+				t.Fatalf("render: %v", err)
+			}
+			dots := func(mm float64) int { return int(math.Round(mm * float64(dpi) / 25.4)) }
+			got := inkBounds(img)
+			if got.Min != image.Pt(100, 100) {
+				t.Errorf("dark pixels start at %v, want (100,100)", got.Min)
+			}
+			// Rounding a hexagon's edge can take or leave one dot.
+			want := image.Pt(dots(26.28), dots(25.2))
+			if size := got.Size(); math.Abs(float64(size.X-want.X)) > 1 || math.Abs(float64(size.Y-want.Y)) > 1 {
+				t.Errorf("dark pixels are %v, want %v within 1 dot", size, want)
+			}
+		})
+	}
+}
+
+// A turned Code 128 is the upright one, turned: its bars, and its
+// interpretation line when it has one. R is clockwise.
+func TestTurnedBarcodeIsUprightTurned(t *testing.T) {
+	dark := func(img image.Image, x, y int) bool {
+		r, _, _, _ := img.At(img.Bounds().Min.X+x, img.Bounds().Min.Y+y).RGBA()
+		return r < 0x8000
+	}
+	for _, line := range []string{"Y", "N"} {
+		// crop returns the box around the dark pixels of the barcode.
+		crop := func(letter string) image.Image {
+			src := "^XA^FO300,300^BC" + letter + ",80," + line + ",N,N^FD12345678^FS^XZ"
+			return cropImage(renderLabel(t, src), darkBounds(t, src))
+		}
+		upright := crop("N")
+		w, h := upright.Bounds().Dx(), upright.Bounds().Dy()
+
+		tests := []struct {
+			letter string
+			size   image.Point
+			// from returns the dot of the upright barcode that is at x,y
+			// of the turned one.
+			from func(x, y int) (int, int)
+		}{
+			{"R", image.Pt(h, w), func(x, y int) (int, int) { return y, h - 1 - x }},
+			{"I", image.Pt(w, h), func(x, y int) (int, int) { return w - 1 - x, h - 1 - y }},
+			{"B", image.Pt(h, w), func(x, y int) (int, int) { return w - 1 - y, x }},
+		}
+		for _, tt := range tests {
+			t.Run("interpretation line "+line+", "+tt.letter, func(t *testing.T) {
+				turned := crop(tt.letter)
+				if got := turned.Bounds().Size(); got != tt.size {
+					t.Fatalf("dark pixels are %v, want %v", got, tt.size)
+				}
+				for y := range tt.size.Y {
+					for x := range tt.size.X {
+						ux, uy := tt.from(x, y)
+						if dark(turned, x, y) != dark(upright, ux, uy) {
+							t.Fatalf("dot %d,%d is not dot %d,%d of the upright barcode", x, y, ux, uy)
+						}
+					}
+				}
+			})
+		}
+	}
+}
+
+// A barcode that names no orientation follows ^FW. One that names N does not.
+// A QR code and a MaxiCode never turn.
+func TestBarcodeFollowsFieldDirection(t *testing.T) {
+	pix := func(src string) []byte {
+		return renderLabel(t, src).(*image.RGBA).Pix
+	}
+
+	commands := []string{
+		`^BC,80,N,N,N^FD12345678`,
+		`^B7,6,2,4^FDHELLO WORLD 12345`,
+		`^BX,5,200^FDHELLO`,
+		`^BO,4^FDHELLO`,
+	}
+	for _, cmd := range commands {
+		t.Run(cmd, func(t *testing.T) {
+			// named writes the command with an orientation letter.
+			named := func(letter string) string {
+				return "^FO300,300" + cmd[:3] + letter + cmd[3:] + "^FS^XZ"
+			}
+			upright := pix("^XA^FO300,300" + cmd + "^FS^XZ")
+			for _, direction := range []string{"R", "I", "B"} {
+				followed := pix("^XA^FW" + direction + "^FO300,300" + cmd + "^FS^XZ")
+				if !bytes.Equal(followed, pix("^XA"+named(direction))) {
+					t.Errorf("under ^FW%s the barcode is not drawn as with orientation %s", direction, direction)
+				}
+				if bytes.Equal(followed, upright) {
+					t.Errorf("under ^FW%s the barcode is drawn upright", direction)
+				}
+			}
+			if !bytes.Equal(pix("^XA^FWR"+named("N")), upright) {
+				t.Errorf("under ^FWR the barcode with orientation N is not drawn upright")
+			}
+		})
+	}
+
+	upright := pix("^XA^FO300,300^BQN,2,4^FDMA,HELLO^FS^XZ")
+	for _, src := range []string{
+		"^XA^FWR^FO300,300^BQ,2,4^FDMA,HELLO^FS^XZ",
+		"^XA^FO300,300^BQR,2,4^FDMA,HELLO^FS^XZ",
+	} {
+		if !bytes.Equal(pix(src), upright) {
+			t.Errorf("%s is not drawn as an upright QR code", src)
+		}
+	}
+
+	if !bytes.Equal(pix("^XA^FWR^FO300,300^BD4^FDMADE UP^FS^XZ"), pix("^XA^FO300,300^BD4^FDMADE UP^FS^XZ")) {
+		t.Errorf("under ^FWR the MaxiCode is not drawn upright")
 	}
 }
 

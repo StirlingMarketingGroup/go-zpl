@@ -1,6 +1,7 @@
 package render
 
 import (
+	"bytes"
 	"errors"
 	"image"
 	"image/color"
@@ -9,6 +10,7 @@ import (
 	"math"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -16,8 +18,10 @@ import (
 	xdraw "golang.org/x/image/draw"
 
 	"github.com/makiuchi-d/gozxing"
+	"github.com/makiuchi-d/gozxing/aztec"
 	"github.com/makiuchi-d/gozxing/datamatrix"
 	"github.com/makiuchi-d/gozxing/oned"
+	"github.com/makiuchi-d/gozxing/qrcode"
 
 	zpl "github.com/StirlingMarketingGroup/go-zpl"
 )
@@ -392,7 +396,7 @@ func TestUSPSBarcodesScan(t *testing.T) {
 	}{
 		{"apo code 128", decodeCode128GS1, cropImage(apo, image.Rect(0, 30, 812, 170)), "]C1420096060010\x1d9405500000000000000000"},
 		{"domestic code 128", decodeCode128GS1, cropImage(domestic, image.Rect(0, 680, 812, 850)), "]C1420221240000\x1d9400100000000000000000"},
-		{"domestic data matrix", decodeDataMatrix, cropImage(domestic, image.Rect(700, 905, 812, 1010)), "\x1d420221240000\x1d9400100000000000000000"},
+		{"domestic data matrix", decodeWith(datamatrix.NewDataMatrixReader()), cropImage(domestic, image.Rect(700, 905, 812, 1010)), "\x1d420221240000\x1d9400100000000000000000"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -423,14 +427,146 @@ func decodeCode128GS1(img image.Image) (string, error) {
 	return result.GetText(), nil
 }
 
-func decodeDataMatrix(img image.Image) (string, error) {
-	bmp, err := gozxing.NewBinaryBitmapFromImage(img)
-	if err != nil {
-		return "", err
+// decodeWith returns a function that reads the symbol in an image with
+// reader.
+func decodeWith(reader gozxing.Reader) func(image.Image) (string, error) {
+	return func(img image.Image) (string, error) {
+		bmp, err := gozxing.NewBinaryBitmapFromImage(img)
+		if err != nil {
+			return "", err
+		}
+		result, err := reader.Decode(bmp, nil)
+		if err != nil {
+			return "", err
+		}
+		return result.GetText(), nil
 	}
-	result, err := datamatrix.NewDataMatrixReader().Decode(bmp, nil)
+}
+
+// Each barcode of the turned barcodes label reads back as its data.
+//
+// The label marks each field's origin with a cross that touches the barcode,
+// and a reader of a 2D symbol takes the cross for a part of the symbol. So
+// each 2D symbol but the PDF417 is cropped to its own box.
+func TestTurnedBarcodesScan(t *testing.T) {
+	zplData, err := os.ReadFile(filepath.Join("..", "testdata", "visual", "turned_barcodes", "label.zpl"))
 	if err != nil {
-		return "", err
+		t.Fatalf("read zpl: %v", err)
 	}
-	return result.GetText(), nil
+	img := renderLabel(t, string(zplData))
+
+	// onWhite returns a part of the label with white around it: a reader
+	// needs the margin that a crop to the symbol's own box cuts off.
+	onWhite := func(crop image.Rectangle) image.Image {
+		out := image.NewRGBA(crop.Inset(-16))
+		draw.Draw(out, out.Bounds(), image.White, image.Point{}, draw.Src)
+		draw.Draw(out, crop, img, crop.Min, draw.Src)
+		return out
+	}
+
+	tests := []struct {
+		name   string
+		crop   image.Rectangle
+		decode func(image.Image) (string, error)
+		want   string
+	}{
+		{"FO-N", image.Rect(39, 39, 227, 130), decodeCode128, "FO-N"},
+		{"FO-I", image.Rect(35, 144, 223, 235), decodeCode128, "FO-I"},
+		{"FO-R", image.Rect(228, 25, 319, 213), decodeCode128, "FO-R"},
+		{"FO-B", image.Rect(355, 25, 446, 213), decodeCode128, "FO-B"},
+		{"FT-N", image.Rect(35, 285, 223, 376), decodeCode128, "FT-N"},
+		{"FT-I", image.Rect(219, 254, 407, 345), decodeCode128, "FT-I"},
+		{"FT-R", image.Rect(230, 505, 321, 693), decodeCode128, "FT-R"},
+		{"FT-B", image.Rect(329, 347, 420, 535), decodeCode128, "FT-B"},
+		{"AB-N", image.Rect(35, 434, 223, 525), decodeCode128, "AB-N"},
+		{"AB-R", image.Rect(467, 25, 558, 213), decodeCode128, "AB-R"},
+		{"FW-R", image.Rect(40, 705, 131, 893), decodeCode128, "FW-R"},
+		{"FW-N", image.Rect(235, 705, 423, 796), decodeCode128, "FW-N"},
+		{"W3-N", image.Rect(25, 930, 292, 1031), decodeCode128, "W3-N"},
+		{"W1-N", image.Rect(281, 930, 390, 1021), decodeCode128, "W1-N"},
+		{"A0-N", image.Rect(375, 930, 563, 1035), decodeCode128, "A0-N"},
+		{"FT-DM", image.Rect(50, 618, 92, 660), decodeWith(datamatrix.NewDataMatrixReader()), "FT-DM-72"},
+		{"FT-AZ", image.Rect(110, 630, 140, 660), decodeWith(aztec.NewAztecReader()), "FT-AZ-72"},
+		{"FT-QR", image.Rect(160, 618, 202, 660), decodeWith(qrcode.NewQRCodeReader()), "FT-QR-72"},
+		{"FW-DM", image.Rect(268, 840, 338, 910), decodeWith(datamatrix.NewDataMatrixReader()), "FW-DM-72"},
+		{"FW-AZ", image.Rect(360, 840, 420, 900), decodeWith(aztec.NewAztecReader()), "FW-AZ-72"},
+		{"FW-QR", image.Rect(510, 820, 573, 883), decodeWith(qrcode.NewQRCodeReader()), "FW-QR-72"},
+		{"QR-R", image.Rect(640, 720, 703, 783), decodeWith(qrcode.NewQRCodeReader()), "QR-R-72"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := tt.decode(onWhite(tt.crop))
+			if err != nil {
+				t.Fatalf("decode crop %v: %v", tt.crop, err)
+			}
+			if got != tt.want {
+				t.Errorf("read %q, want %q", got, tt.want)
+			}
+		})
+	}
+
+	// A PDF417 and a MaxiCode are read by a command outside Go. Both
+	// MaxiCodes hold the UPS message of TestMaxiCodeMode2RoundTrip, each
+	// with its own tracking number.
+	maxiCode := func(t *testing.T, img image.Image) string {
+		return string(decodeMaxiCode(t, img))
+	}
+	message := func(tracking string) string {
+		return "[)>\x1e01\x1d96123456789\x1d840\x1d003\x1d" + tracking + "\x1dUPSN\x1dXYZ789" +
+			"\x1e07ALL\x1cMADE\x1dUP DATA\"#$%&'()*+,-./01234:56789END\x0d\x1e\x04"
+	}
+	commands := []struct {
+		name string
+		crop image.Rectangle
+		read func(*testing.T, image.Image) string
+		want string
+	}{
+		{"FT-PDF", image.Rect(466, 526, 666, 604), decodePDF417, "FT-PDF-72"},
+		{"FW-PDF", image.Rect(416, 716, 504, 906), decodePDF417, "FW-PDF-72"},
+		{"FT-MAXI", image.Rect(565, 84, 775, 285), maxiCode, message("1ZFT765432")},
+		{"FW-MAXI", image.Rect(565, 950, 775, 1151), maxiCode, message("1ZFW765432")},
+	}
+	for _, tt := range commands {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.read(t, onWhite(tt.crop)); got != tt.want {
+				t.Errorf("read %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// decodePDF417 reads the PDF417 symbol in an image with ZXingReader, the
+// command of zxing-cpp, and returns the data the symbol holds. It skips the
+// test when the command is not installed. In CI it fails the test instead:
+// a read-back that skips there runs nowhere, and a change that breaks the
+// symbol would pass.
+func decodePDF417(t *testing.T, img image.Image) string {
+	t.Helper()
+
+	if _, err := exec.LookPath("ZXingReader"); err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatal("ZXingReader not found: CI must read the PDF417 symbols back (install with: apt install zxing-cpp-tools, or brew install zxing-cpp)")
+		}
+		t.Skip("ZXingReader not found, skipping the PDF417 read-back (install with: apt install zxing-cpp-tools, or brew install zxing-cpp)")
+	}
+
+	path := filepath.Join(t.TempDir(), "symbol.png")
+	if err := saveImage(img, path); err != nil {
+		t.Fatalf("save the symbol: %v", err)
+	}
+
+	// With -bytes the reader writes the symbol's data and nothing else.
+	var stderr bytes.Buffer
+	cmd := exec.Command("ZXingReader", "-format", "PDF417", "-bytes", path)
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("ZXingReader failed: %v\n%s", err, stderr.String())
+	}
+	// A reader that finds no PDF417 symbol writes nothing and exits 0.
+	if len(out) == 0 {
+		t.Fatal("ZXingReader found no PDF417 symbol")
+	}
+
+	return string(out)
 }

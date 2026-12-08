@@ -223,7 +223,7 @@ func (g *GraphicSymbol) WithOrientation(o Orientation) *GraphicSymbol {
 
 // ZPL returns the ZPL representation.
 func (g *GraphicSymbol) ZPL() string {
-	return fmt.Sprintf("^GS%c,%d,%d", g.Orientation, g.Height, g.Width) + fieldDataZPL(string(g.Symbol))
+	return fmt.Sprintf("^GS%s,%d,%d", g.Orientation, g.Height, g.Width) + fieldDataZPL(string(g.Symbol))
 }
 
 // WriteTo writes the ZPL to the writer.

@@ -79,6 +79,8 @@ jobs:
   build-linux-amd64:
     needs: plan
     runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -93,7 +95,16 @@ jobs:
         run: |
           cd cmd/libzpl
           CGO_ENABLED=1 GOOS=linux GOARCH=amd64 \
-            go build -buildmode=c-shared -o libzpl-linux-amd64.so ./
+            go build -buildmode=c-shared -ldflags "-X main.version=$VERSION" -o libzpl-linux-amd64.so ./
+
+      # A misspelled -X sets nothing and says nothing. So the C test runs on
+      # the file that is released, and checks the version it reports.
+      - name: Run the C test on the library
+        run: |
+          cd cmd/libzpl
+          cp libzpl-linux-amd64.so libzpl.so
+          cp libzpl-linux-amd64.h libzpl.h
+          make check VERSION="$VERSION"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -106,6 +117,8 @@ jobs:
   build-linux-arm64:
     needs: plan
     runs-on: ubuntu-24.04-arm
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -120,7 +133,7 @@ jobs:
         run: |
           cd cmd/libzpl
           CGO_ENABLED=1 GOOS=linux GOARCH=arm64 \
-            go build -buildmode=c-shared -o libzpl-linux-arm64.so ./
+            go build -buildmode=c-shared -ldflags "-X main.version=$VERSION" -o libzpl-linux-arm64.so ./
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -133,6 +146,8 @@ jobs:
   build-macos:
     needs: plan
     runs-on: macos-latest
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -147,13 +162,13 @@ jobs:
         run: |
           cd cmd/libzpl
           CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 \
-            go build -buildmode=c-shared -o libzpl-darwin-arm64.dylib ./
+            go build -buildmode=c-shared -ldflags "-X main.version=$VERSION" -o libzpl-darwin-arm64.dylib ./
 
       - name: Build macOS amd64
         run: |
           cd cmd/libzpl
           CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 \
-            go build -buildmode=c-shared -o libzpl-darwin-amd64.dylib ./
+            go build -buildmode=c-shared -ldflags "-X main.version=$VERSION" -o libzpl-darwin-amd64.dylib ./
 
       - name: Create universal binary
         run: |
@@ -175,6 +190,8 @@ jobs:
   build-windows-amd64:
     needs: plan
     runs-on: windows-latest
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -190,7 +207,7 @@ jobs:
         run: |
           cd cmd/libzpl
           CGO_ENABLED=1 GOOS=windows GOARCH=amd64 \
-            go build -buildmode=c-shared -o libzpl-windows-amd64.dll ./
+            go build -buildmode=c-shared -ldflags "-X main.version=$VERSION" -o libzpl-windows-amd64.dll ./
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -203,6 +220,8 @@ jobs:
   build-windows-arm64:
     needs: plan
     runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -224,7 +243,7 @@ jobs:
         run: |
           cd cmd/libzpl
           CGO_ENABLED=1 GOOS=windows GOARCH=arm64 CC=aarch64-w64-mingw32-gcc \
-            go build -buildmode=c-shared -o libzpl-windows-arm64.dll ./
+            go build -buildmode=c-shared -ldflags "-X main.version=$VERSION" -o libzpl-windows-arm64.dll ./
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

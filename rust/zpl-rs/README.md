@@ -59,16 +59,38 @@ let png_bytes = render_with_options(zpl, &options).expect("Failed to render");
 
 ### Functions
 
-- `render(zpl: &str) -> Result<Vec<u8>>` - Render ZPL with default settings (203 DPI)
-- `render_bytes(zpl: &[u8]) -> Result<Vec<u8>>` - Render ZPL bytes (non-UTF8 safe)
-- `render_with_options(zpl: &str, options: &RenderOptions) -> Result<Vec<u8>>` - Render with custom options
-- `render_bytes_with_options(zpl: &[u8], options: &RenderOptions) -> Result<Vec<u8>>` - Render bytes with options
+- `render(zpl: &str) -> Result<Vec<u8>>` - Render the first label with default settings (203 DPI)
+- `render_bytes(zpl: &[u8]) -> Result<Vec<u8>>` - Render the first label from ZPL bytes (non-UTF8 safe)
+- `render_with_options(zpl: &str, options: &RenderOptions) -> Result<Vec<u8>>` - Render the first label with custom options
+- `render_bytes_with_options(zpl: &[u8], options: &RenderOptions) -> Result<Vec<u8>>` - Render the first label from bytes with options
+- `render_all(zpl: &str) -> Result<Vec<Vec<u8>>>` - Render every label
+- `render_all_bytes(zpl: &[u8]) -> Result<Vec<Vec<u8>>>` - Render every label from ZPL bytes
+- `render_all_with_options(zpl: &str, options: &RenderOptions) -> Result<Vec<Vec<u8>>>` - Render every label with custom options
+- `render_all_bytes_with_options(zpl: &[u8], options: &RenderOptions) -> Result<Vec<Vec<u8>>>` - Render every label from bytes with options
 
 ### Types
 
 - `Dpi` - Printer DPI: `Dpi203`, `Dpi300`, `Dpi600`
 - `RenderOptions` - Configuration for rendering (DPI, width, height)
 - `Error` - Error types: `ParseError`, `RenderError`, `InternalError`
+
+## ZPL with several labels
+
+`render`, `render_bytes`, `render_with_options` and `render_bytes_with_options` render the first label. They return no error and give no sign that the ZPL holds more labels.
+
+`render_all` returns one PNG for each label, in order: every `^XA...^XZ` block that prints. A block that prints nothing gives no image, and `^PQ` does not repeat one. When no block prints the result is one blank image, so the first image is always what `render` returns. The call fails when any label fails to render.
+
+```rust
+use zpl_rs::render_all;
+
+let zpl = "^XA^FO20,20^A0N,40,40^FDLabel one^FS^XZ^XA^FO20,20^A0N,40,40^FDLabel two^FS^XZ";
+let pngs = render_all(zpl).expect("Failed to render ZPL");
+for (i, png) in pngs.iter().enumerate() {
+    std::fs::write(format!("label-{}.png", i + 1), png).unwrap();
+}
+```
+
+The `render_all` functions need a libzpl from a release after 0.1.11: `LIBZPL_VERSION` and `LIBZPL_PATH` must not select an older library in a program that calls them.
 
 ## Supported Platforms
 
@@ -85,7 +107,7 @@ let png_bytes = render_with_options(zpl, &options).expect("Failed to render");
 
 The render functions can be called from several threads at once.
 
-This holds for libzpl 0.1.11 and later. An older libzpl can crash when two renders run at the same time: if `LIBZPL_VERSION` or `LIBZPL_PATH` selects one, hold a mutex around each render call.
+This holds for libzpl releases after 0.1.11. An older libzpl can crash when two renders run at the same time: if `LIBZPL_VERSION` or `LIBZPL_PATH` selects one, hold a mutex around each render call.
 
 ## How it works
 

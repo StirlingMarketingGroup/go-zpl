@@ -6,14 +6,26 @@
 #   make linux        # Build for Linux (amd64)
 #   make darwin       # Build for macOS (arm64 + amd64 universal)
 #   make windows      # Build for Windows (amd64)
+#   make test         # Build for current platform and run the C test
+#   make check        # Run the C test on the library that is already here
 
-.PHONY: all clean linux darwin windows darwin-arm64 darwin-amd64
+.PHONY: default all clean linux darwin windows darwin-arm64 darwin-amd64 test check
 
 OUTPUT_DIR = ../../dist
 
-# Current platform
+# The library's file name on this platform: what "-lzpl" looks for.
+LIB = libzpl.so
+ifeq ($(shell go env GOOS),darwin)
+LIB = libzpl.dylib
+endif
+ifeq ($(shell go env GOOS),windows)
+LIB = libzpl.dll
+endif
+
+# Current platform. With VERSION set, the library reports that version, as a
+# release build does.
 default:
-	go build -buildmode=c-shared -o libzpl$(shell go env GOEXE 2>/dev/null || echo "") ./
+	go build -buildmode=c-shared $(if $(VERSION),-ldflags "-X main.version=$(VERSION)") -o $(LIB) ./
 
 all: linux darwin windows
 
@@ -56,7 +68,13 @@ clean:
 	rm -f testdata/test_libzpl testdata/test_output.png
 	rm -rf $(OUTPUT_DIR)
 
-# Test with the C example
-test: default
-	gcc -o testdata/test_libzpl testdata/test.c -L. -lzpl -I.
-	cd testdata && DYLD_LIBRARY_PATH=.. LD_LIBRARY_PATH=.. ./test_libzpl
+# Build for the current platform and run the C test
+test: default check
+
+# Run the C test on the library in this directory. With VERSION set, the test
+# also checks that the library reports that version. Each system finds the
+# library its own way: macOS through DYLD_LIBRARY_PATH, Linux through
+# LD_LIBRARY_PATH, Windows through PATH.
+check:
+	gcc -Wall -Werror -o testdata/test_libzpl testdata/test.c -L. -lzpl -I.
+	cd testdata && DYLD_LIBRARY_PATH=.. LD_LIBRARY_PATH=.. PATH="..:$$PATH" ./test_libzpl $(VERSION)

@@ -51,13 +51,36 @@ vet:
 build:
 	go build -v ./...
 
-# Run fuzz tests (30 seconds each)
+# How long each fuzz test fuzzes.
+FUZZTIME ?= 30s
+
+# Fuzz every fuzz test of every package. CI runs this.
+# Each fuzz test gets its own go test call, because go test takes -fuzz for
+# one fuzz test in one package. -run '^$' leaves out the package's other
+# tests, which "make test" runs. The first fuzz test that fails stops the
+# run, and go test saves the input it found in the package's
+# testdata/fuzz/<test>/.
+# -fuzzminimizetime 1s: go test tries to shrink each input it finds that
+# reaches new code, not only one that fails, and a run that starts from the
+# seeds finds hundreds. This is the time it may spend on one of them. Go's
+# own limit is 60 seconds, and with it a 30 second run spends its time
+# shrinking. The same limit holds for a failing input, so a saved one can be
+# far longer than it needs to be: AGENTS.md says how to shrink it.
+# Each list goes through a variable, so that set -e stops the run when the
+# go command that makes it fails: in a for list, that failure is lost.
 fuzz:
-	@echo "Running fuzz tests..."
-	@for f in $$(go test -list='Fuzz.*' ./... 2>/dev/null | grep -E '^Fuzz'); do \
-		echo "Fuzzing $$f..."; \
-		go test -fuzz="^$${f}$$" -fuzztime=30s ./... || true; \
-	done
+	@set -e; \
+	fuzzed=; \
+	pkgs=$$(go list ./...); \
+	for pkg in $$pkgs; do \
+		names=$$(go test -list '^Fuzz' "$$pkg"); \
+		for name in $$(echo "$$names" | grep '^Fuzz'); do \
+			echo "Fuzzing $$name in $$pkg for $(FUZZTIME)"; \
+			go test -run '^$$' -fuzz "^$${name}$$" -fuzztime $(FUZZTIME) -fuzzminimizetime 1s "$$pkg"; \
+			fuzzed=yes; \
+		done; \
+	done; \
+	test -n "$$fuzzed" || { echo "make fuzz: found no fuzz test" >&2; exit 1; }
 
 # Clean build artifacts
 clean:
@@ -122,7 +145,7 @@ help:
 	@echo "  fmt       - Format code with gofmt and goimports"
 	@echo "  vet       - Run go vet"
 	@echo "  build     - Build the package"
-	@echo "  fuzz      - Run fuzz tests"
+	@echo "  fuzz      - Fuzz each fuzz test for FUZZTIME (30s)"
 	@echo "  clean     - Clean build artifacts"
 	@echo "  tools     - Install development tools"
 	@echo "  hooks     - Install git pre-commit hooks"

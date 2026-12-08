@@ -99,13 +99,19 @@ jobs:
         with:
           go-version: '1.25'
 
+      # The Makefile's own target, so that a laptop fuzzes the same way. It
+      # runs the fuzz tests only, so it needs no ZXingReader.
       - name: Run fuzz tests
-        run: |
-          # Run each fuzz test for 30 seconds
-          for f in $(go test -list='Fuzz.*' ./... 2>/dev/null | grep -E '^Fuzz'); do
-            echo "Running $f..."
-            go test -fuzz="^${f}$" -fuzztime=30s ./... || true
-          done
+        run: make fuzz
+
+      # An input that fuzzing found is what runs its failure again. Unpacked
+      # at the top of the repo, each file lands where go test reads it.
+      - name: Upload the failing inputs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-failing-inputs
+          path: '**/testdata/fuzz/'
 
   build-libzpl:
     name: Build libzpl (${{ matrix.name }})

@@ -35,9 +35,10 @@ const (
 
 // ScalableFont represents a ^A command for selecting a font.
 //
-// A zero Orientation names none: the text follows ^FW. A Height or a Width
-// of 0 is one the command does not give. With both 0 the text takes the
-// height and the width of the last ^CF.
+// A zero Font names none: the text takes the font of the last ^CF. A zero
+// Orientation names none: the text follows ^FW. A Height or a Width of 0 is
+// one the command does not give. With both 0 the text takes the height and
+// the width of the last ^CF.
 type ScalableFont struct {
 	Font        Font
 	Orientation Orientation
@@ -61,8 +62,14 @@ func (f *ScalableFont) WithOrientation(o Orientation) *ScalableFont {
 	return f
 }
 
-// ZPL returns the ZPL representation.
+// ZPL returns the ZPL representation. A zero Font writes no font letter, and
+// the text takes the font of the last ^CF. ZPL has no form for an
+// orientation with no font letter before it, so a zero Font with an
+// Orientation writes a NUL where the letter goes, which Parse reads back.
 func (f *ScalableFont) ZPL() string {
+	if f.Font == 0 && f.Orientation == 0 {
+		return fmt.Sprintf("^A,%d,%d", f.Height, f.Width)
+	}
 	return fmt.Sprintf("^A%c%s,%d,%d", f.Font, f.Orientation, f.Height, f.Width)
 }
 

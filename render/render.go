@@ -45,13 +45,14 @@
 // a bug to fix:
 //
 //   - Code 39 (^B3), EAN-13 (^BE), UPC-A (^BU) and Interleaved 2 of 5 (^B2)
-//     barcodes, and graphic symbols (^GS), are not drawn. In a built label
-//     they draw nothing. In a parsed label the data of each is drawn as text
-//     (issues 44 to 47).
+//     barcodes, and graphic symbols (^GS), are not drawn. The data of each
+//     is drawn as text (issues 44 to 47).
 //   - Code 128 modes U and D are drawn as mode N (issue 68).
 //   - A Code 128's interpretation line is sized by the bar height, not by
 //     the module width, and a ^A before the ^BC does not change its font
 //     (issue 121).
+//   - Reversed text (^FR) is drawn white. A Zebra inverts what is under it,
+//     so it prints black on white paper (issue 131).
 //   - A QR code at a ^FT is drawn with its last row on the point's row. A
 //     Zebra printed one 6.2 dots higher (issue 122).
 //   - A Zebra picks a QR code's mask by a rule not yet known. The renderer
@@ -77,8 +78,8 @@
 //   - Only font 0 is drawn with shapes traced from Zebra prints. Fonts A to
 //     E are drawn with stand-in typefaces, and every other font with font
 //     0's typeface (issue 49).
-//   - A ^A@, which names a font file, and a ^A with no font letter are not
-//     read: their text is drawn in the font in force (issue 90).
+//   - A ^A@, which names a font file, is not read: its text is drawn in the
+//     font in force (issue 90).
 //   - Some parameters change nothing. Among them are the corner rounding of
 //     ^GB, the hanging indent and the justified alignment of ^FB, the check
 //     digit of ^BC, the model of ^BQ, the quality level and the aspect ratio
@@ -99,6 +100,7 @@
 package render
 
 import (
+	"cmp"
 	"fmt"
 	"image"
 	"image/color"
@@ -123,7 +125,9 @@ const MaxDots = 100_000_000
 // A Renderer is safe for concurrent use by multiple goroutines, except for
 // setting its fields and for its configuration methods, WithSize and
 // WithIgnoreLabelHome. A render changes neither the Renderer nor the label,
-// so goroutines can share both.
+// so goroutines can share both, as long as each command of the label can be
+// written by several goroutines at once: a render writes the label's
+// commands (see [zpl.Label]).
 type Renderer struct {
 	// DPI is the printer resolution (203, 300, or 600 dots per inch); zero means
 	// DPI203. It sizes the default 4×6 inch canvas when neither the renderer nor
@@ -174,11 +178,18 @@ func (r *Renderer) WithIgnoreLabelHome(ignore bool) *Renderer {
 // The returned image uses white background with black elements,
 // matching thermal label printer output.
 //
+// Render draws the label as its ZPL reads, so a label built in Go draws as
+// the same label written and parsed back: see [zpl.Label.Parsed]. It reads
+// one thing from the label as it is given: a width or a height below 0,
+// which the label's ZPL leaves out, and which is an error whatever size the
+// Renderer has.
+//
 // Render returns an error when the Renderer's DPI is not zero, 203, 300 or
-// 600, and when the label's size is one a render does not draw: see Label
-// Size in the package overview. A barcode whose data cannot be encoded and
-// a compressed binary graphic (^GFC) are left out of the image, and Render
-// returns no error for either.
+// 600, when the label's size is one a render does not draw (see Label Size in
+// the package overview), and when a command of the label fails to write its
+// ZPL. A barcode whose data cannot be encoded and a compressed binary
+// graphic (^GFC) are left out of the image, and Render returns no error for
+// either.
 func (r *Renderer) Render(label *zpl.Label) (image.Image, error) {
 	// A zero-value Renderer literal has no DPI; treat it as the 203 DPI default
 	// so the fallback canvas is never 0×0.
@@ -192,23 +203,28 @@ func (r *Renderer) Render(label *zpl.Label) (image.Image, error) {
 		return nil, fmt.Errorf("unsupported DPI %d: want 203, 300, or 600", dpi)
 	}
 
-	width := r.Width
-	if width == 0 {
-		width = label.Width()
-	}
-	if width == 0 {
-		width = zpl.ToDots(4, zpl.UnitInches, dpi)
+	// A size below 0 is the one thing read from the label as it is given.
+	// The label's ZPL leaves such a size out, so the label would draw at
+	// 4 by 6 inches and hide the mistake.
+	if label.Width() < 0 || label.Height() < 0 {
+		return nil, fmt.Errorf("unsupported label size %d by %d dots: want a width and a height of 1 or more", label.Width(), label.Height())
 	}
 
-	height := r.Height
-	if height == 0 {
-		// Zebra's guide gives ^LL at most 32,000 dots and says a printer cuts
-		// a longer label off. No print has checked it (issue 65).
-		height = min(label.Height(), 32000)
+	// A label is drawn as its ZPL reads: Parse works out what each field
+	// prints, where, and with which data, and the size and the home the
+	// label's commands set. From here on, label is that label.
+	label, err := label.Parsed()
+	if err != nil {
+		return nil, err
 	}
-	if height == 0 {
-		height = zpl.ToDots(6, zpl.UnitInches, dpi)
-	}
+
+	// The renderer's own size comes first, then the size the ZPL reads, and
+	// then 4 by 6 inches.
+	//
+	// Zebra's guide gives ^LL at most 32,000 dots and says a printer cuts a
+	// longer label off. No print has checked it (issue 65).
+	width := cmp.Or(r.Width, label.Width(), zpl.ToDots(4, zpl.UnitInches, dpi))
+	height := cmp.Or(r.Height, min(label.Height(), 32000), zpl.ToDots(6, zpl.UnitInches, dpi))
 
 	// A negative size stops here: image.Rect would swap its two ends into a
 	// size that can be made, and the division below needs a height above 0.
@@ -329,8 +345,8 @@ type canvas struct {
 	img *image.RGBA
 
 	// Current position (set by ^FO or ^FT) and its justification: the
-	// command's own z, or the one in force. Like the position, it stays
-	// until the next ^FO or ^FT.
+	// command's own z, or the one in force. Like the position, it lasts
+	// to the end of the field.
 	curX         int
 	curY         int
 	fieldJustify zpl.Justification
@@ -368,11 +384,6 @@ type canvas struct {
 	barcodeModuleWidth int
 	barcodeRatio       float64 // ^BY wide-to-narrow ratio
 	barcodeHeight      int
-
-	// Pending barcode (waiting for ^FD to provide data)
-	// In ZPL, barcode commands like ^BC set up the barcode parameters,
-	// then the following ^FD provides the data
-	pendingBarcode interface{}
 }
 
 func newCanvas(width, height int) (*canvas, error) {
@@ -434,9 +445,7 @@ func (c *canvas) processCommand(cmd zpl.Command) {
 		}
 
 	case *zpl.FieldData:
-		if c.pendingBarcode != nil {
-			c.drawPendingBarcode(v.Data)
-		} else if !c.fieldRFID {
+		if !c.fieldRFID {
 			c.drawText(v.Data)
 		}
 
@@ -470,12 +479,7 @@ func (c *canvas) processCommand(cmd zpl.Command) {
 		c.setBarcodeDefault(v)
 
 	case *zpl.BarcodeCode128:
-		// If barcode has data, draw immediately; otherwise wait for ^FD
-		if v.Data != "" {
-			c.drawBarcode128(v, c.barcodeModuleWidth)
-		} else {
-			c.pendingBarcode = v
-		}
+		c.drawBarcode128(v, c.barcodeModuleWidth)
 
 	case *zpl.GraphicField:
 		c.drawGraphicField(v)
@@ -490,12 +494,7 @@ func (c *canvas) processCommand(cmd zpl.Command) {
 		c.drawDataMatrix(v)
 
 	case *zpl.BarcodePDF417:
-		// If barcode has data, draw immediately; otherwise wait for ^FD
-		if v.Data != "" {
-			c.drawPDF417(v)
-		} else {
-			c.pendingBarcode = v
-		}
+		c.drawPDF417(v)
 
 	case *zpl.BarcodeAztec:
 		c.drawAztec(v)
@@ -507,9 +506,6 @@ func (c *canvas) processCommand(cmd zpl.Command) {
 		for _, inner := range v.Commands {
 			c.processCommand(inner)
 		}
-		// A barcode that still waits for its data ends with its field, and
-		// draws nothing.
-		c.pendingBarcode = nil
 
 	case *zpl.Comment:
 		// Comments are ignored
@@ -539,30 +535,17 @@ func (c *canvas) justification(z zpl.Justification) zpl.Justification {
 	return c.defaultJustify
 }
 
-// drawPendingBarcode renders a pending barcode with the given data.
-func (c *canvas) drawPendingBarcode(data string) {
-	// The barcode belongs to the label, so the data goes into a copy.
-	switch bc := c.pendingBarcode.(type) {
-	case *zpl.BarcodeCode128:
-		withData := *bc
-		withData.Data = data
-		c.drawBarcode128(&withData, c.barcodeModuleWidth)
-	case *zpl.BarcodePDF417:
-		withData := *bc
-		withData.Data = data
-		c.drawPDF417(&withData)
-	}
-
-	c.pendingBarcode = nil
-}
-
-// endField clears what applies to a single field, ^A, ^FB, ^FR and ^RF, once
-// the field ends: see [zpl.EndsField].
+// endField clears what applies to a single field once the field ends: its ^A,
+// ^FB, ^FR and ^RF, and its position: a field with no ^FO or ^FT prints at
+// 0,0 (issue 65). See [zpl.EndsField].
 func (c *canvas) endField() {
 	c.fieldBlock = nil
 	c.fieldReverse = false
 	c.fieldRFID = false
 	c.fieldFont = zpl.ScalableFont{}
+	c.curX, c.curY = 0, 0
+	c.useBaseline = false
+	c.fieldJustify = 0
 }
 
 // drawText draws text at the current position in the font in force: the

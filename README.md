@@ -296,9 +296,10 @@ A render draws a label of up to 100,000,000 dots (its width times its height) an
 
 The renderer does not draw every command below yet. The known gaps:
 
-- Code 39, EAN-13, UPC-A and Interleaved 2 of 5 barcodes, and graphic symbols (`^GS`), are not drawn. The render of a label built in Go leaves them out, and the render of parsed ZPL shows their data as plain text ([#44](https://github.com/StirlingMarketingGroup/go-zpl/issues/44), [#45](https://github.com/StirlingMarketingGroup/go-zpl/issues/45), [#46](https://github.com/StirlingMarketingGroup/go-zpl/issues/46), [#47](https://github.com/StirlingMarketingGroup/go-zpl/issues/47)).
+- Code 39, EAN-13, UPC-A and Interleaved 2 of 5 barcodes, and graphic symbols (`^GS`), are not drawn. The render shows their data as plain text ([#44](https://github.com/StirlingMarketingGroup/go-zpl/issues/44), [#45](https://github.com/StirlingMarketingGroup/go-zpl/issues/45), [#46](https://github.com/StirlingMarketingGroup/go-zpl/issues/46), [#47](https://github.com/StirlingMarketingGroup/go-zpl/issues/47)).
 - Code 128 modes U and D are drawn as mode N ([#68](https://github.com/StirlingMarketingGroup/go-zpl/issues/68)).
 - A Code 128's interpretation line is sized by the bar height, not by the module width, and a `^A` before the `^BC` does not change its font ([#121](https://github.com/StirlingMarketingGroup/go-zpl/issues/121)).
+- Reversed text (`^FR`) is drawn white. A Zebra inverts what is under it, so it prints black on white paper ([#131](https://github.com/StirlingMarketingGroup/go-zpl/issues/131)).
 - A QR code at a `^FT` is drawn with its last row on the point's row. A Zebra printed one 6.2 dots higher ([#122](https://github.com/StirlingMarketingGroup/go-zpl/issues/122)).
 - A Zebra picks a QR code's mask by a rule not yet known. The renderer picks the mask that scores lowest by the first two penalty rules of ISO/IEC 18004. Scored on what a Zebra printed, that rule gives the printed mask for 34 of the 55 QR codes we scanned. A code with another mask reads back the same, but its modules differ from the print ([#128](https://github.com/StirlingMarketingGroup/go-zpl/issues/128)).
 - A QR code with two switches and no data (`^FDAB`), or with ASCII in a Kanji part, is not drawn. A Zebra prints one for each: for the first it reads past the field data, and no reader decodes the second. These are printer firmware faults, not rules to copy ([#128](https://github.com/StirlingMarketingGroup/go-zpl/issues/128)).
@@ -306,7 +307,7 @@ The renderer does not draw every command below yet. The known gaps:
 - A `:B64:` or `:Z64:` graphic is drawn whatever its CRC, and a `^GF` that leaves a count or its bytes per row out is drawn. Zebra's guide says a printer drops a graphic whose CRC does not match, and ignores a `^GF` that leaves one of the three out ([#103](https://github.com/StirlingMarketingGroup/go-zpl/issues/103)).
 - A circle (`^GC`) and an ellipse (`^GE`) are drawn up to 9 dots off a Zebra print near their top and bottom, and a filled ellipse has a white line across its middle ([#124](https://github.com/StirlingMarketingGroup/go-zpl/issues/124)).
 - Only font 0 is drawn with shapes traced from Zebra prints. Fonts A to E are drawn with stand-in typefaces, and every other font with font 0's typeface ([#49](https://github.com/StirlingMarketingGroup/go-zpl/issues/49)).
-- A `^A@`, which names a font file, and a `^A` with no font letter are not read: their text is drawn in the font in force ([#90](https://github.com/StirlingMarketingGroup/go-zpl/issues/90)).
+- A `^A@`, which names a font file, is not read: its text is drawn in the font in force ([#90](https://github.com/StirlingMarketingGroup/go-zpl/issues/90)).
 - Some parameters change nothing, such as the corner rounding of a box (`^GB`) and the hanging indent of a field block (`^FB`). [#71](https://github.com/StirlingMarketingGroup/go-zpl/issues/71) lists them.
 - The label home (`^LH`) does not move a field that has no `^FO` and no `^FT` ([#69](https://github.com/StirlingMarketingGroup/go-zpl/issues/69)).
 - A `^FT` that leaves a coordinate out is drawn with that coordinate at 0, not after the field before it ([#88](https://github.com/StirlingMarketingGroup/go-zpl/issues/88)).
@@ -327,7 +328,7 @@ The renderer does not draw every command below yet. The known gaps:
 ### Text & Fonts
 - `^A` - Scalable/bitmapped fonts
 - `^CF` - Change default font
-- `^CI` - Character set (`Field.CharacterSet` is the set in force at a parsed field, and `CharacterSetEncoding` turns its data into text and text into data)
+- `^CI` - Character set (`Field.CharacterSet` is the set in force where a parsed field ends, and `CharacterSetEncoding` turns its data into text and text into data)
 - `^FB` - Field block (text wrapping)
 - `^TB` - Text block (wraps to a width and height in dots)
 - `^FO` - Field origin
@@ -338,7 +339,7 @@ The renderer does not draw every command below yet. The known gaps:
 - `^FR` - Field reverse
 - `^FW` - Field direction (the default rotation and justification)
 - `^FX` - Comment
-- `^RF` - RFID (the field data after it in its field draws nothing)
+- `^RF` - RFID (the data of its field draws nothing, and no barcode in the field takes it)
 
 ### Barcodes
 - `^BC` - Code 128

@@ -316,8 +316,8 @@ func TestQRCodeSwitchesNotDrawn(t *testing.T) {
 	}
 }
 
-// The parser reads every unknown error correction letter as M, so only a
-// label built in Go reaches the renderer with one. It is drawn at level M.
+// A QR code built in Go with an error correction level that is none of the
+// four writes M in its switches, and is drawn at level M.
 func TestQRCodeUnknownErrorCorrection(t *testing.T) {
 	label := zpl.NewLabel().
 		Add(zpl.NewFieldOrigin(40, 40)).

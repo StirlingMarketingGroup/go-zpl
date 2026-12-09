@@ -3,7 +3,6 @@ package zpl
 import (
 	"errors"
 	"fmt"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -29,10 +28,10 @@ type parsedSource struct {
 
 var errNotParsed = errors.New("zpl: the label has no source to edit: it was built, or it was changed after it was parsed")
 
-// FieldKind says what a field of a parsed label is. The commands of the field
-// decide it. When a field has commands of more than one kind, the kind that
-// comes last in the list below wins: a field with a ^GB box and a ^BC barcode
-// is a FieldBarcode.
+// FieldKind says what a field of a parsed label is: what a printer prints
+// for it. A printer prints one thing for a field: the last of its barcode,
+// symbol and shape commands, or its data as text when it has none of them.
+// A ^A after the last shape leaves the shape out. A ^RF makes the field RFID.
 type FieldKind uint8
 
 const (
@@ -40,17 +39,19 @@ const (
 	// kind, such as ^FO10,10^FS, or the ^FN1^FS that a stored format fills
 	// in later.
 	FieldOther FieldKind = iota
-	// FieldText is a field whose data prints as text: it has a ^FD or a ^FV,
-	// or a ^SN, whose serial number Field.Data does not hold.
+	// FieldText is a field whose data prints as text, or a field with a ^SN,
+	// whose serial number Field.Data does not hold.
 	FieldText
-	// FieldGraphic is a field with a graphic command (^GB, ^GC, ^GD, ^GE, ^GF
-	// or ^GS) or a stored image (^XG, ^IM or ^IL). When it has data, the data
-	// names the symbols of a ^GS, or prints as text with the graphic.
+	// FieldGraphic is a field whose shape (^GB, ^GC, ^GD or ^GE), ^GF
+	// graphic or ^GS symbol prints, or a field with a stored image (^XG, ^IM
+	// or ^IL) and no barcode that prints. A shape and a graphic take no data.
+	// A ^GS takes the field's data.
 	FieldGraphic
-	// FieldBarcode is a field with a barcode command, such as ^BC or ^BQ. Its
-	// data is what the barcode command reads: for a QR code, the switches
+	// FieldBarcode is a field whose barcode command prints, such as ^BC or
+	// ^BQ. Its data is what the barcode reads: for a QR code, the switches
 	// before what the symbol holds too. ^BY is not a barcode command: it
-	// sets the defaults of the barcodes after it.
+	// sets the defaults of the barcodes after it. When a shape prints in
+	// its place, the field is a FieldGraphic, and a box prints as a line.
 	FieldBarcode
 	// FieldRFID is a field with a ^RF command. Its data is written to an RFID
 	// tag or read from one, and does not print.
@@ -76,13 +77,16 @@ func (k FieldKind) String() string {
 }
 
 // Field is one field of a parsed label: the commands from its first field
-// command through ^FS, or to the end of its ^XA block when it has no ^FS.
+// command through ^FS, through a ^GF graphic that no ^FS follows, or to the
+// end of its ^XA block.
 type Field struct {
 	// ZPL is the field as written: its commands through ^FS, and the text
 	// after the ^FS up to its last byte that is not white space. When a line
 	// break follows, ZPL also holds the spaces and tabs up to it and the line
-	// break itself. A field with no ^FS runs to the ^XZ of its block, or to
-	// the end of the text when the block has none.
+	// break itself. A field that a ^GF ends holds no ^FS: it ends with the
+	// graphic and the text after it, up to the next command. A field with
+	// neither runs to the ^XZ of its block, or to the end of the text when
+	// the block has none.
 	ZPL string
 	// Pos and End are where ZPL is in the text that [Label.ZPL] returns, as
 	// byte offsets: label.ZPL()[field.Pos:field.End] is field.ZPL. An edit
@@ -126,8 +130,8 @@ type Field struct {
 	// Kind says what the field is: text, a graphic, a barcode, RFID data, or
 	// none of them.
 	Kind FieldKind
-	// HasData reports whether the field has a ^FD or ^FV command. A ^GB box
-	// has none.
+	// HasData reports whether the field has a ^FD or ^FV command, whether or
+	// not it prints: in a field whose shape prints, the data does not.
 	HasData bool
 	// HexIndicator is the character that starts a hex escape in the data as
 	// written: the one the field's ^FH names, or '_' when the ^FH names
@@ -143,19 +147,19 @@ type Field struct {
 	// written, with its ^FH escapes. Both are 0 when HasData is false. To
 	// change the data, use [Label.SetFieldData].
 	DataPos, DataEnd int
-	// CharacterSet is the ^CI set in force where the field's data is read:
-	// the one the last ^CI before it in the label selects, or 28, UTF-8, when
-	// the label has none before it. A printer does not start at 28: it keeps
+	// CharacterSet is the ^CI set in force when the field ends, for a field
+	// with data: the last ^CI in the label before the field ends, or 28,
+	// UTF-8, when the label has none. A printer does not start at 28: it keeps
 	// the set it was last given, and starts at 0. [CharacterSetEncoding]
 	// gives the encoding that turns Data into text and text into data.
 	// CharacterSet is 0 when HasData is false.
 	CharacterSet int
-	// Font is the font in force where the field's text is read, as a ^A
-	// command: at the field's ^FD, ^FV or ^SN. The text of a FieldText is
-	// drawn in it. A barcode and a ^GS symbol take their size from their own
-	// command. A field with none of the three commands has the zero Font.
+	// Font is the font in force when the field ends, as a ^A command, for a
+	// field with a ^FD, a ^FV or a ^SN. The text of a FieldText is drawn in
+	// it. A barcode and a ^GS symbol take their size from their own command.
+	// A field with none of the three commands has the zero Font.
 	//
-	// A field with no ^A before its text has the default font: the font,
+	// A field with no ^A has the default font: the font,
 	// the height and the width that ^CF set, and the orientation that ^FW
 	// set. A ^CF that names no font keeps the font. One that names no
 	// height and no width keeps both, and one that names either sets the
@@ -181,7 +185,7 @@ type Field struct {
 	// standard size. A width of 0 follows the height: the renderer draws
 	// the font unstretched.
 	//
-	// The renderer does not read a ^A@ or a ^A with no font letter (issue 90).
+	// The renderer does not read a ^A@ (issue 90).
 	Font ScalableFont
 }
 
@@ -227,8 +231,9 @@ func (l *Label) Fields() []Field {
 }
 
 // SetFieldData replaces the data of the field's ^FD or ^FV command and leaves
-// every other byte of the label as it is. An empty string blanks the field:
-// it keeps its commands and prints nothing.
+// every other byte of the label as it is. An empty string blanks the field's
+// data: the field keeps its commands, and prints nothing unless its shape
+// prints.
 //
 // When the field has a ^FH, control characters, the caret, the tilde and the
 // ^FH indicator in data are written as hex escapes, so data read from Fields
@@ -278,9 +283,14 @@ func (l *Label) SetFieldData(index int, data string) error {
 }
 
 // DeleteField removes the field's own commands from the label: the span that
-// Field.ZPL holds, from the first field command through ^FS, the text after
-// it and the line break. A command inside the field that sets printer state
-// for later fields (^BY, ^CF, ^CI) stays.
+// Field.ZPL holds, from the first field command through the ^FS or ^GF that
+// ends the field, and the text and the line break after a ^FS. A command
+// inside the field that sets printer state for later fields (^BY, ^CF, ^CI)
+// stays.
+//
+// DeleteField returns an error, and leaves the label as it is, when the label
+// would read what is left as other commands than it reads there now: with
+// the field's own commands gone, two of the others can join into one.
 func (l *Label) DeleteField(index int) error {
 	if !l.writesSource() {
 		return errNotParsed
@@ -288,15 +298,36 @@ func (l *Label) DeleteField(index int) error {
 	if index < 0 || index >= len(l.parsed.fields) {
 		return fmt.Errorf("zpl: field index %d is out of range: the label has %d fields", index, len(l.parsed.fields))
 	}
-	field := l.parsed.fields[index]
+	source := l.parsed
+	field := source.fields[index]
+	part := source.text[source.partStart:source.partEnd]
+	start, end := field.start-source.partStart, field.end-source.partStart
 
-	text := l.parsed.text[field.start:field.end]
+	// kept is what stays of the field's span, and stays are the commands of
+	// the label's part that stay, each where it will start.
 	var kept strings.Builder
-	commands, _ := splitSourceCommands(text, field.characters)
+	var stays []sourceCommand
+	commands, _ := splitSourceCommands(part, source.partCharacters)
 	for _, cmd := range commands {
-		if !isFieldCommand(cmd.code) && cmd.code != "FS" {
-			kept.WriteString(text[cmd.start:cmd.end])
+		switch {
+		case cmd.start < start:
+		case cmd.start < end:
+			if isFieldCommand(cmd.code) || cmd.code == "FS" {
+				continue
+			}
+			text := part[cmd.start:cmd.end]
+			cmd.start = start + kept.Len()
+			kept.WriteString(text)
+		default:
+			cmd.start += kept.Len() - (end - start)
 		}
+		stays = append(stays, cmd)
+	}
+
+	// The label must read what is left as the commands that stay.
+	reread, _ := splitSourceCommands(part[:start]+kept.String()+part[end:], source.partCharacters)
+	if !slices.EqualFunc(reread, stays, func(a, b sourceCommand) bool { return a.start == b.start && a.code == b.code }) {
+		return fmt.Errorf("zpl: field %d cannot be deleted: the label would read the text left behind as other commands", index)
 	}
 	l.spliceSource(field.start, field.end, kept.String())
 	return nil
@@ -311,8 +342,11 @@ func (l *Label) DeleteField(index int) error {
 // barcode, a shape, a symbol or a graphic) writes the ^FS that ends its
 // field, so it is the last command. When the last command writes no ^FS, as
 // NewScalableFont does not, InsertField adds it. A [FieldGroup] is one field:
-// a ^A or a ^FR after field data goes in one. The commands cannot hold ^CC,
-// ^CT or ^CD. Each command is written as its ZPL, as Add writes it.
+// a ^A or a ^FR after field data goes in one, and a ^GF ends its field: in a
+// FieldGroup, only a ~ command comes after it. The commands cannot hold ^CC,
+// ^CT or ^CD.
+// Each command is written by its WriteTo, as Add writes it, and InsertField
+// returns the error of one that fails to write.
 // Each ^ and ~ that starts a command then becomes the caret or the tilde in
 // force where the field goes, an SI stays as it is, and each comma of a
 // command becomes the delimiter in force there. Four kinds of comma are
@@ -332,8 +366,9 @@ func (l *Label) InsertField(index int, commands ...Command) error {
 	if index < 0 || index > len(fields) {
 		return fmt.Errorf("zpl: field index %d is out of range: the label has %d fields", index, len(fields))
 	}
-	// Text written after a field with no ^FS would become part of that field.
-	if index == len(fields) && index > 0 && !fields[index-1].closed {
+	// A field that nothing ends runs to the end of its block, so text written
+	// after it would become part of it.
+	if index == len(fields) && index > 0 && fields[index-1].ends == fieldEndBlock {
 		return fmt.Errorf("zpl: the label's last field has no ^FS, so the new field must go before it: use index %d", index-1)
 	}
 	at, characters := l.parsed.xzStart, l.parsed.xzCharacters
@@ -343,11 +378,12 @@ func (l *Label) InsertField(index int, commands ...Command) error {
 
 	var text strings.Builder
 	for i, cmd := range commands {
-		// A nil pointer inside the interface is no command either.
-		if v := reflect.ValueOf(cmd); cmd == nil || v.Kind() == reflect.Pointer && v.IsNil() {
+		if nilCommand(cmd) {
 			return fmt.Errorf("zpl: cannot insert nil command at index %d", i)
 		}
-		text.WriteString(cmd.ZPL())
+		if _, err := cmd.WriteTo(&text); err != nil {
+			return err
+		}
 	}
 	written, _ := splitSourceCommands(text.String(), defaultCharacters)
 	for _, cmd := range written {
@@ -372,17 +408,19 @@ func (l *Label) InsertField(index int, commands ...Command) error {
 			return fmt.Errorf("zpl: a parameter of the new field, as written, cannot hold %q: where the field goes, it separates parameters", characters.delimiter)
 		}
 	}
+	// The field ends with a ^FS, and InsertField adds one when the last command
+	// is not one. Where a ^GF's field ends depends on that ^FS, so the field is
+	// checked with it. A ~ command after the field's own ^FS is outside the
+	// field, and the check refuses it. The ^FS is put on the list by hand:
+	// read back from the text, a command that counts more bytes than it holds,
+	// as a caller's own ^GFB can, would take it as data unseen.
+	if len(written) == 0 || written[len(written)-1].code != "FS" {
+		written = append(written, sourceCommand{start: text.Len(), end: text.Len() + len("^FS"), code: "FS"})
+		text.WriteString("^FS")
+	}
 	made := sourceFields(written, text.Len())
 	if len(made) != 1 || made[0].start != 0 || made[0].end != text.Len() {
 		return errors.New("zpl: the commands must make exactly one field, with no command before or after it")
-	}
-	// The ^FS that InsertField adds is one of the commands the label must
-	// read. It is put on the list by hand: read back from the text, a command
-	// that counts more bytes than it holds, as a caller's own ^GFB can, would
-	// take it as data unseen.
-	if !made[0].closed {
-		written = append(written, sourceCommand{start: text.Len(), code: "FS"})
-		text.WriteString("^FS")
 	}
 
 	// A command writes ^, ~ and commas, and the label reads the new field with
@@ -422,13 +460,22 @@ func (l *Label) InsertField(index int, commands ...Command) error {
 // then parses the label's part again and makes the label what the parser read.
 func (l *Label) spliceSource(start, end int, insert string) {
 	source := l.parsed
-	text := source.text[source.partStart:start] + insert + source.text[end:source.partEnd]
 	// An edit is always after the block's ^XA, so the block is found where it was.
+	if format := source.block(source.text[source.partStart:start]+insert+source.text[end:source.partEnd], l.dpi); format != nil {
+		*l = *format
+	}
+}
+
+// block parses text as the label's part of its source, with the command
+// characters in force where the part starts. It returns the block that
+// starts where the label's block does, with dpi as its DPI setting, or nil
+// when text has no such block.
+func (source *parsedSource) block(text string, dpi DPI) *Label {
 	for _, format := range parseFormats(text, source.partCharacters) {
 		if format.parsed.xaStart == source.xaStart-source.partStart {
-			format.dpi = l.dpi
-			*l = *format
-			return
+			format.dpi = dpi
+			return format
 		}
 	}
+	return nil
 }

@@ -3,12 +3,14 @@ package render
 import (
 	"bytes"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
 	"image/draw"
 	"image/jpeg"
 	"image/png"
+	"io"
 	"math"
 	"math/rand/v2"
 	"os"
@@ -604,6 +606,12 @@ func renderLabel(t *testing.T, src string) image.Image {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
+	return renderAt4x6(t, label)
+}
+
+// renderAt4x6 renders a label, built or parsed, at 4x6 inches.
+func renderAt4x6(t *testing.T, label *zpl.Label) image.Image {
+	t.Helper()
 	img, err := New(zpl.DPI203).WithSize(812, 1218).Render(label)
 	if err != nil {
 		t.Fatalf("render: %v", err)
@@ -1217,6 +1225,40 @@ func TestRenderRejectsUnsupportedDPI(t *testing.T) {
 	}
 }
 
+// A label's size is the one its ZPL reads: a ^PW and a ^LL that a
+// RawCommand writes after the builder's size set it, as they do when the ZPL
+// is parsed back. The renderer's own size still comes first.
+func TestBuiltLabelSizeFromItsZPL(t *testing.T) {
+	label := zpl.NewLabel().SetSizeDots(100, 100).
+		Add(zpl.NewRawCommand("^PW50^LL60")).Add(zpl.NewGraphicBox(5, 5, 5))
+	for _, tt := range []struct {
+		renderer *Renderer
+		want     image.Point
+	}{
+		{New(zpl.DPI203), image.Pt(50, 60)},
+		{New(zpl.DPI203).WithSize(80, 0), image.Pt(80, 60)},
+	} {
+		img, err := tt.renderer.Render(label)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := img.Bounds().Size(); got != tt.want {
+			t.Errorf("a renderer of size %dx%d draws %q at %v, want %v", tt.renderer.Width, tt.renderer.Height, label.ZPL(), got, tt.want)
+		}
+	}
+
+	// The size of a block before the one that prints is not the label's.
+	split := zpl.NewLabel().SetSizeDots(100, 120).
+		Add(zpl.NewRawCommand("^XZ^XA")).Add(zpl.NewGraphicBox(5, 5, 5))
+	img, err := New(zpl.DPI203).Render(split)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := img.Bounds().Size(), image.Pt(812, 1218); got != want {
+		t.Errorf("%q draws at %v, want %v", split.ZPL(), got, want)
+	}
+}
+
 // A render refuses an image of more than MaxDots dots, and a negative size,
 // whoever asks for the size: the renderer, a built label or the ZPL.
 //
@@ -1256,6 +1298,9 @@ func TestRenderRejectsLabelSize(t *testing.T) {
 		{name: "a negative width times a large height", renderer: New(zpl.DPI203).WithSize(-10001, 10000), label: unsized, want: fmt.Sprintf(belowOne, -10001, 10000)},
 		{name: "a negative width with the default height", renderer: &Renderer{Width: -1}, label: unsized, want: fmt.Sprintf(belowOne, -1, 1218)},
 		{name: "the built label's negative size", renderer: New(zpl.DPI203), label: zpl.NewLabel().SetSizeDots(-5, -10), want: fmt.Sprintf(belowOne, -5, -10)},
+		// The label's ZPL leaves a negative size out, so only the label as it is given holds it.
+		{name: "the built label's negative width", renderer: New(zpl.DPI203), label: zpl.NewLabel().SetSizeDots(-5, 100), want: fmt.Sprintf(belowOne, -5, 100)},
+		{name: "the built label's negative size, under the renderer's own", renderer: New(zpl.DPI203).WithSize(100, 100), label: zpl.NewLabel().SetSizeDots(-5, -10), want: fmt.Sprintf(belowOne, -5, -10)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1410,6 +1455,95 @@ func TestOneByteCommandsDrawLikeTheirTwins(t *testing.T) {
 	}
 }
 
+// A Zebra prints one thing for a field. Each case is a field of the scan
+// fixtures field_data, field_shapes and field_settings, named by its fixture
+// and its row or cell, and the plain field that draws what the scan shows.
+// Each draws with its label's font: ^CF0,28 for field_data, ^CF0,24 for the
+// other two.
+func TestFieldPrintsOneThing(t *testing.T) {
+	const nameBacking = "^FO565,774^GB160,65,65^FS"
+	if imagesEqual(renderLabel(t, "^XA"+nameBacking+"^FO570,779^FR^A0N,40^FDName^FS^XZ"), renderLabel(t, "^XA"+nameBacking+"^XZ")) {
+		t.Fatal("the reversed text draws nothing on its box")
+	}
+	tests := []struct {
+		name, field, plain string
+	}{
+		{"data 1: the last ^FD is a barcode's data", "^CF0,28^FO20,60^BCN,60,Y^FD^FD12345^FS", "^CF0,28^FO20,60^BCN,60,Y^FD12345^FS"},
+		{"data 2: a later ^FD replaces a barcode's data", "^CF0,28^FO20,230^BCN,60,Y^FD111^FD222^FS", "^CF0,28^FO20,230^BCN,60,Y^FD222^FS"},
+		{"data 3: a later ^FD replaces text", "^CF0,28^FO20,400^A0N,60^FDAAA^FDBBB^FS", "^CF0,28^FO20,400^A0N,60^FDBBB^FS"},
+		{"data 4: a box after a barcode is a line", "^CF0,28^FO20,540^BCN,60,Y^GB300,110,3^FD67890^FS", "^CF0,28^FO20,540^GB300,3,3^FS"},
+		{"settings F: a box after a barcode is a line, with no data", "^FO420,394^BCN,60,Y^GB300,60,10^FS", "^FO420,394^GB300,10,10^FS"},
+		{"settings G: a box after a barcode is a line, with the data before the box", "^FO20,519^BCN,60,Y^FD66666^GB300,60,10^FS", "^FO20,519^GB300,10,10^FS"},
+		{"data 5: a barcode with an empty ^FD keeps the field's ^FR", "^CF0,28^FO20,730^GB100,100,100^FS^FO40,750^FR^BCN,50^FD^GB60,60,60^FS", "^CF0,28^FO20,730^GB100,100,100^FS^FO40,750^FR^GB60,60,60^FS"},
+		{"data 6: a barcode with no ^FD keeps the field's ^FR", "^CF0,28^FO300,730^GB100,100,100^FS^FO320,750^FR^BCN,50^GB60,60,60^FS", "^CF0,28^FO300,730^GB100,100,100^FS^FO320,750^FR^GB60,60,60^FS"},
+		{"shapes A: a box takes no data", "^FO20,144^GB300,60,3^FD67890^FS", "^FO20,144^GB300,60,3^FS"},
+		{"shapes B: a thick box takes no data", "^FO420,144^GB300,60,10^FD67890^FS", "^FO420,144^GB300,60,10^FS"},
+		{"shapes C: a box after a barcode, its data after it", "^FO20,284^BCN,60,Y^GB300,60,10^FD67890^FS", "^FO20,284^GB300,10,10^FS"},
+		{"shapes H: a box with an empty ^FD", "^FO420,564^GB300,60,3^FD^FS", "^FO420,564^GB300,60,3^FS"},
+		{"shapes I: a box takes no letters", "^FO20,704^GB300,60,3^FDAB^FS", "^FO20,704^GB300,60,3^FS"},
+		{"settings H: data before a box prints nothing", "^FO420,519^FD88888^GB300,60,3^FS", "^FO420,519^GB300,60,3^FS"},
+		{"settings I: the last ^FO places a box before it", "^FO20,644^GB300,40,3^FO40,690^FD99999^FS", "^FO40,690^GB300,40,3^FS"},
+		{"shapes E: data before a box prints nothing", "^FO20,424^FD67890^GB300,60,3^FS", "^FO20,424^GB300,60,3^FS"},
+		{"shapes D: a barcode after a box prints alone", "^FO420,284^GB300,90,3^BCN,60,Y^FD67890^FS", "^FO420,284^BCN,60,Y^FD67890^FS"},
+		{"shapes F: the last ^FO places a box", "^FO420,424^GB300,60,3^FO440,440^FD67890^FS", "^FO440,440^GB300,60,3^FS"},
+		{"shapes G: the last of two boxes prints", "^FO20,564^GB100,60,3^GB200,30,3^FS", "^FO20,564^GB200,30,3^FS"},
+		{"shapes J: an empty ^FD keeps the field's ^FR", "^FO420,704^GB90,90,90^FS^FO440,724^FR^FD^GB50,50,50^FS", "^FO420,704^GB90,90,90^FS^FO440,724^FR^GB50,50,50^FS"},
+		{"shapes K: a ^A after a box makes the field text", "^FO20,844^GB300,60,3^A0N,40^FDTEXT^FS", "^FO20,844^A0N,40^FDTEXT^FS"},
+		{"settings A: data before a barcode is its data", "^FO20,144^FD11111^BCN,60,Y^FS", "^FO20,144^BCN,60,Y^FD11111^FS"},
+		{"settings B: a ^A leaves a barcode a barcode", "^FO420,144^BCN,60,Y^A0N,30^FD22222^FS", "^FO420,144^A0N,30^BCN,60,Y^FD22222^FS"},
+		{"settings C: a ^A after the data too", "^FO20,269^BCN,60,Y^FD33333^A0N,30^FS", "^FO20,269^A0N,30^BCN,60,Y^FD33333^FS"},
+		{"settings D: a ^A after text data sizes it", "^FO420,269^FD44444^A0N,60^FS", "^FO420,269^A0N,60^FD44444^FS"},
+		{"settings E: the last ^FO places text", "^FO20,394^FD55555^FO170,394^FS", "^FO170,394^FD55555^FS"},
+		{"settings K: a ^FR after the data reverses it", "^FO20,769^GB40,80,40^FS^FO40,779^FD34343^FR^FS", "^FO20,769^GB40,80,40^FS^FO40,779^FR^FD34343^FS"},
+		// The renderer draws reversed text white (issue 131), so this cell
+		// draws on a black box, which the text shows in.
+		{"settings L: shapes, then a ^A: only the text", nameBacking + "^FO420,769^GB200,60,60^FO440,779^FR^GC40,40^FO570,779^A0N,40^FDName^FS", nameBacking + "^FO570,779^FR^A0N,40^FDName^FS"},
+		{"settings M: a ^A before a box: only the box", "^FO20,894^A0N,80^GB10,10,1^FO60,894^FDSmall^FS", "^FO60,894^GB10,10,1^FS"},
+		{"shapes L: a ^GF ends its field", "^FO420,844^GFA,32,32,4," + strings.Repeat("F", 64) + "^FD67890^FS", "^FO420,844^GFA,32,32,4," + strings.Repeat("F", 64) + "^FS^FO0,0^FD67890^FS"},
+		{"settings J: the data after a ^GF prints at 0,0", "^FO420,644^GFA,32,32,4," + strings.Repeat("F", 64) + "^FD12121^FS", "^FO420,644^GFA,32,32,4," + strings.Repeat("F", 64) + "^FS^FO0,0^FD12121^FS"},
+		{"settings N: a field with no ^FO prints at 0,0", "^FO420,894^GB200,40,3^FS^A0R,30^FDORIGIN^FS", "^FO420,894^GB200,40,3^FS^FO0,0^A0R,30^FDORIGIN^FS"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := renderLabel(t, "^XA^CF0,24"+tt.field+"^XZ")
+			if !imagesEqual(got, renderLabel(t, "^XA^CF0,24"+tt.plain+"^XZ")) {
+				t.Error("the field draws differently from the plain field")
+			}
+			label, err := zpl.Parse("^XA^CF0,24" + tt.field + "^XZ")
+			if err != nil {
+				t.Fatal(err)
+			}
+			label.Add(zpl.NewComment("edited"))
+			if !imagesEqual(renderLabel(t, label.ZPL()), got) {
+				t.Error("the label written after a builder change draws differently")
+			}
+		})
+	}
+
+	// Four of the fields, built: each draws as its plain field.
+	// The font is the ^CF height of the field's fixture.
+	built := []struct {
+		font  int
+		field *zpl.FieldGroup
+		plain string
+	}{
+		{28, zpl.NewFieldGroup(zpl.NewFieldOrigin(20, 60), zpl.NewBarcodeCode128("", 60), zpl.NewFieldData(""), zpl.NewFieldData("12345")),
+			"^FO20,60^BCN,60,Y^FD12345^FS"},
+		{28, zpl.NewFieldGroup(zpl.NewFieldOrigin(20, 540), zpl.NewBarcodeCode128("", 60), zpl.NewGraphicBox(300, 110, 3), zpl.NewFieldData("67890")),
+			"^FO20,540^GB300,3,3^FS"},
+		{24, zpl.NewFieldGroup(zpl.NewFieldOrigin(420, 284), zpl.NewGraphicBox(300, 90, 3), zpl.NewBarcodeCode128("67890", 60)),
+			"^FO420,284^BCN,60,Y^FD67890^FS"},
+		{24, zpl.NewFieldGroup(zpl.NewFieldOrigin(420, 269), zpl.NewFieldData("44444"), zpl.NewScalableFont(zpl.Font0, 60, 0)),
+			"^FO420,269^A0N,60^FD44444^FS"},
+	}
+	for _, tt := range built {
+		label := zpl.NewLabel().AddAll(zpl.NewChangeFont(zpl.Font0, tt.font, 0), tt.field)
+		if !imagesEqual(renderAt4x6(t, label), renderLabel(t, fmt.Sprintf("^XA^CF0,%d%s^XZ", tt.font, tt.plain))) {
+			t.Errorf("the built field %q draws differently from the plain field %q", tt.field.ZPL(), tt.plain)
+		}
+	}
+}
+
 // What applies to one field ends with that field: the text field after it
 // draws the same as it does alone.
 func TestFieldLeavesNextFieldAlone(t *testing.T) {
@@ -1454,7 +1588,7 @@ func TestFieldLeavesNextFieldAlone(t *testing.T) {
 		{name: "reverse Aztec code", field: "^FO10,10^FR^BON,3^FD123^FS"},
 		{name: "field block before a barcode", field: "^FO10,10^FB20,1^BCN,50,N^FD123^FS"},
 		{name: "field block before a barcode with ^BY before its ^FD", field: "^FO10,10^FB20,1^BCN,50,N^BY2^FD123^FS^BY2"},
-		{name: "field block before the ^FD of a barcode that waits for it", field: "^FO10,10^BCN,50,N^GB1,1,1^FB20,1^FD123^FS"},
+		{name: "field block on the way to a barcode's ^FD", field: "^FO10,10^BCN,50,N^GB1,1,1^FB20,1^FD123^FS"},
 		{name: "reverse graphic", field: "^FO10,10^FR^GFA,2,2,1,FFFF^FS"},
 		{name: "reverse box", field: "^FO10,10^FR^GB40,40,4^FS"},
 		{name: "reverse text", field: "^FO10,10^FR^FDAbove^FS"},
@@ -1466,10 +1600,10 @@ func TestFieldLeavesNextFieldAlone(t *testing.T) {
 		{name: "font after the field data", field: "^FO10,10^FDAbove^A0R,20,20^FS"},
 		{name: "reverse after the field data", field: "^FO10,10^FDAbove^FR^FS"},
 		{name: "field block after the field data", field: "^FO10,10^FDAbove^FB20,1^FS"},
-		{name: "barcode with no data before a graphic", field: "^FO10,10^BCN,50,N^GB1,1,1^FS"},
-		{name: "barcode with no data before a graphic and a comment", field: "^FO10,10^BCN,50,N^GB1,1,1^FX note^FS"},
-		{name: "PDF417 with no data before a graphic", field: "^FO10,10^B7N,5,2^GB1,1,1^FS"},
-		{name: "barcode with no data before another barcode", field: "^FO10,10^BCN,50,N^BCN,60,N^FD123^FS"},
+		{name: "barcode command with no ^FD before a graphic", field: "^FO10,10^BCN,50,N^GB1,1,1^FS"},
+		{name: "barcode command with no ^FD before a graphic and a comment", field: "^FO10,10^BCN,50,N^GB1,1,1^FX note^FS"},
+		{name: "PDF417 command with no ^FD before a graphic", field: "^FO10,10^B7N,5,2^GB1,1,1^FS"},
+		{name: "barcode command with no ^FD before another barcode", field: "^FO10,10^BCN,50,N^BCN,60,N^FD123^FS"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1614,8 +1748,8 @@ func TestFieldDirectionAndFontOrientation(t *testing.T) {
 }
 
 // A field the renderer does not draw yet still ends with its ^FS, and so does
-// a field that a FieldGroup ends, so a ^A, a ^FR or a barcode with no
-// data before it does not reach the next field.
+// a field that a FieldGroup ends, so a ^A or a ^FR before it does not reach
+// the next field.
 func TestUndrawnFieldEndsItsField(t *testing.T) {
 	render := func(t *testing.T, label *zpl.Label) image.Image {
 		t.Helper()
@@ -1625,7 +1759,14 @@ func TestUndrawnFieldEndsItsField(t *testing.T) {
 		}
 		return img
 	}
-	want := render(t, zpl.NewLabel().Add(zpl.NewFieldOrigin(10, 200)).Add(zpl.NewFieldData("HHHH")))
+	// The undrawn command's data draws as text in its own field, at 10,10:
+	// only the part of the label below it is compared.
+	below := func(img image.Image) image.Image {
+		return img.(interface {
+			SubImage(image.Rectangle) image.Image
+		}).SubImage(image.Rect(0, 150, 400, 400))
+	}
+	want := below(render(t, zpl.NewLabel().Add(zpl.NewFieldOrigin(10, 200)).Add(zpl.NewFieldData("HHHH"))))
 
 	tests := []struct {
 		name    string
@@ -1646,10 +1787,319 @@ func TestUndrawnFieldEndsItsField(t *testing.T) {
 			label := zpl.NewLabel().
 				Add(zpl.NewFieldOrigin(10, 10)).Add(tt.setting).Add(tt.undrawn).
 				Add(zpl.NewFieldOrigin(10, 200)).Add(zpl.NewFieldData("HHHH"))
-			if !imagesEqual(render(t, label), want) {
+			if !imagesEqual(below(render(t, label)), want) {
 				t.Error("the text after this field draws differently than it does alone")
 			}
 		})
+	}
+}
+
+// A built barcode draws as the ZPL it writes, parsed back, with and without
+// data, and with field data after it or not. A barcode with no data draws
+// nothing. Field data added after it is a field of its own and draws as
+// text. In one field, the last ^FD is the barcode's data, so the group
+// draws the barcode.
+func TestBuiltBarcodeDrawsAsWritten(t *testing.T) {
+	drawsAsWritten := func(t *testing.T, label *zpl.Label) {
+		t.Helper()
+		if !imagesEqual(renderAt4x6(t, label), renderLabel(t, label.ZPL())) {
+			t.Errorf("the built label draws differently from its ZPL %q", label.ZPL())
+		}
+	}
+
+	barcodes := []struct {
+		name  string
+		make  func(data string) zpl.Command
+		data  string
+		drawn bool
+	}{
+		{"Code 128", func(d string) zpl.Command { return zpl.NewBarcodeCode128(d, 50) }, "12345", true},
+		{"Code 39", func(d string) zpl.Command { return zpl.NewBarcodeCode39(d, 50) }, "ABC123", false},
+		{"QR", func(d string) zpl.Command { return zpl.NewBarcodeQR(d, 3) }, "hello", true},
+		{"DataMatrix", func(d string) zpl.Command { return zpl.NewBarcodeDataMatrix(d, 3) }, "hello", true},
+		{"PDF417", func(d string) zpl.Command { return zpl.NewBarcodePDF417(d, 5) }, "hello", true},
+		{"Aztec", func(d string) zpl.Command { return zpl.NewBarcodeAztec(d, 3) }, "hello", true},
+		{"EAN-13", func(d string) zpl.Command { return zpl.NewBarcodeEAN13(d, 50) }, "123456789012", false},
+		{"UPC-A", func(d string) zpl.Command { return zpl.NewBarcodeUPCA(d, 50) }, "12345678901", false},
+		{"Interleaved 2 of 5", func(d string) zpl.Command { return zpl.NewBarcodeInterleaved2of5(d, 50) }, "1234", false},
+		{"MaxiCode", func(d string) zpl.Command { return zpl.NewBarcodeMaxiCode(d, zpl.MaxiCodeMode4) }, "123", true},
+		{"Codabar", func(d string) zpl.Command { return zpl.NewBarcodeCodabar(d, 50) }, "123", true},
+	}
+	blank := renderAt4x6(t, zpl.NewLabel())
+	// Field data after a barcode is a field of its own. With no ^FO it prints at 0,0.
+	text123 := renderAt4x6(t, zpl.NewLabel().Add(zpl.NewFieldData("123")))
+	if countBlackPixels(text123) == 0 {
+		t.Fatal("the text alone draws nothing")
+	}
+	for _, b := range barcodes {
+		t.Run(b.name, func(t *testing.T) {
+			alone := zpl.NewLabel().AddAll(zpl.NewFieldOrigin(20, 20), b.make(""))
+			drawsAsWritten(t, alone)
+			if !imagesEqual(renderAt4x6(t, alone), blank) {
+				t.Error("with no data it draws something")
+			}
+			then := zpl.NewLabel().AddAll(zpl.NewFieldOrigin(20, 20), b.make(""), zpl.NewFieldData("123"))
+			drawsAsWritten(t, then)
+			if !imagesEqual(renderAt4x6(t, then), text123) {
+				t.Error("with no data, the field data after it draws differently from the text 123 at 0,0")
+			}
+			// The renderer does not draw a Code 39, an EAN-13, a UPC-A or an
+			// Interleaved 2 of 5, and a parsed label draws its data as text
+			// (issues 44 to 46).
+			if !b.drawn {
+				return
+			}
+			withData := zpl.NewLabel().AddAll(zpl.NewFieldOrigin(20, 20), b.make(b.data))
+			drawsAsWritten(t, withData)
+			if countBlackPixels(renderAt4x6(t, withData)) == 0 {
+				t.Error("with data it draws nothing")
+			}
+			drawsAsWritten(t, zpl.NewLabel().AddAll(zpl.NewFieldOrigin(20, 20), b.make(b.data), zpl.NewFieldData("123")))
+		})
+	}
+
+	// A ^FR before a barcode with no data ends at the barcode: the field data
+	// after it has no ^FO, so it draws as plain text at 0,0.
+	reversed := zpl.NewLabel().AddAll(zpl.NewFieldOrigin(20, 20), zpl.NewFieldReverse(),
+		zpl.NewBarcodeCode128("", 50), zpl.NewFieldData("123"))
+	drawsAsWritten(t, reversed)
+	if !imagesEqual(renderAt4x6(t, reversed), text123) {
+		t.Errorf("%q draws differently from the text 123 at 0,0", reversed.ZPL())
+	}
+
+	// ^FW's justification reaches the field after a barcode field with no
+	// data.
+	if !imagesEqual(renderLabel(t, "^XA^FWN,1^FO100,30^BCN,20^FD^FS^FO100,80^FDABC^FS^XZ"),
+		renderLabel(t, "^XA^FWN,1^FO100,80^FDABC^FS^XZ")) {
+		t.Error("the field after an empty barcode field draws differently than it does alone")
+	}
+
+	// In one field, the last ^FD is the barcode's data, so the group draws
+	// that barcode.
+	// A QR code's field data starts with its switches.
+	for _, pair := range []struct {
+		empty, withData zpl.Command
+		data            string
+	}{
+		{zpl.NewBarcodeCode128("", 50), zpl.NewBarcodeCode128("123", 50), "123"},
+		{zpl.NewBarcodePDF417("", 50), zpl.NewBarcodePDF417("123", 50), "123"},
+		{zpl.NewBarcodeQR("", 3), zpl.NewBarcodeQR("123", 3), "MA,123"},
+		{zpl.NewBarcodeDataMatrix("", 3), zpl.NewBarcodeDataMatrix("123", 3), "123"},
+		{zpl.NewBarcodeAztec("", 3), zpl.NewBarcodeAztec("123", 3), "123"},
+		{zpl.NewBarcodeMaxiCode("", zpl.MaxiCodeMode4), zpl.NewBarcodeMaxiCode("123", zpl.MaxiCodeMode4), "123"},
+		{zpl.NewBarcodeCodabar("", 50), zpl.NewBarcodeCodabar("123", 50), "123"},
+	} {
+		label := zpl.NewLabel().Add(zpl.NewFieldGroup(zpl.NewFieldOrigin(20, 20), pair.empty, zpl.NewFieldData(""), zpl.NewFieldData(pair.data)))
+		drawsAsWritten(t, label)
+		barcode := zpl.NewLabel().AddAll(zpl.NewFieldOrigin(20, 20), pair.withData)
+		if !imagesEqual(renderAt4x6(t, label), renderAt4x6(t, barcode)) {
+			t.Errorf("%q draws differently from its barcode of 123", label.ZPL())
+		}
+	}
+
+	// A Code 128 with no data draws nothing, whatever ends its field.
+	for _, end := range []zpl.Command{
+		zpl.NewGraphicBox(10, 10, 2), zpl.NewBarcodeQR("x", 3), zpl.NewFieldData(""), zpl.NewRawCommand("^FS"),
+	} {
+		drawsAsWritten(t, zpl.NewLabel().AddAll(zpl.NewFieldOrigin(20, 20), zpl.NewBarcodeCode128("", 50), end,
+			zpl.NewFieldOrigin(20, 300), zpl.NewFieldData("123")))
+	}
+	drawsAsWritten(t, zpl.NewLabel().Add(zpl.NewFieldGroup(zpl.NewFieldOrigin(20, 20), zpl.NewBarcodeCode128("", 50),
+		zpl.NewFieldGroup(zpl.NewFieldReverse()), zpl.NewFieldOrigin(20, 300), zpl.NewFieldData("123"))))
+
+	// The last barcode takes the field's last ^FD. The earlier data is kept
+	// and does not print. The PDF417 of 123 prints at the field's last ^FO.
+	bothEmpty := zpl.NewLabel().Add(zpl.NewFieldGroup(zpl.NewFieldOrigin(10, 10), zpl.NewBarcodeCode128("", 50),
+		zpl.NewBarcodePDF417("", 5), zpl.NewFieldData("ABC"), zpl.NewFieldOrigin(10, 150), zpl.NewFieldData("123")))
+	drawsAsWritten(t, bothEmpty)
+	want := renderAt4x6(t, zpl.NewLabel().AddAll(zpl.NewFieldOrigin(10, 150), zpl.NewBarcodePDF417("123", 5)))
+	if !imagesEqual(renderAt4x6(t, bothEmpty), want) {
+		t.Errorf("%q draws differently from the PDF417 of 123", bothEmpty.ZPL())
+	}
+
+	// Clearing a parsed barcode's data draws the field after it as that field alone.
+	cleared, err := zpl.Parse("^XA^FO20,20^BCN,50^FD123^FS^FO20,300^A0N,30,30^FDtext^FS^XZ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bc, ok := cleared.Commands()[1].(*zpl.BarcodeCode128)
+	if !ok {
+		t.Fatalf("commands %v", cleared.Commands())
+	}
+	bc.Data = ""
+	drawsAsWritten(t, cleared)
+	alone := renderLabel(t, "^XA^FO20,300^A0N,30,30^FDtext^FS^XZ")
+	if !imagesEqual(renderAt4x6(t, cleared), alone) {
+		t.Error("a cleared Code 128 draws differently from the text after it")
+	}
+
+	// A helper given no data ends its field: the text after it is text.
+	text := renderAt4x6(t, zpl.NewLabel().TextField(20, 300, zpl.Font0, 30, 30, "HHHH"))
+	for _, label := range []*zpl.Label{
+		zpl.NewLabel().Code128(20, 20, "", 50).TextField(20, 300, zpl.Font0, 30, 30, "HHHH"),
+		zpl.NewLabel().PDF417(20, 20, "", 5).TextField(20, 300, zpl.Font0, 30, 30, "HHHH"),
+	} {
+		drawsAsWritten(t, label)
+		if !imagesEqual(renderAt4x6(t, label), text) {
+			t.Errorf("%q draws differently from its text alone", label.ZPL())
+		}
+	}
+}
+
+// A render of a label with a command that fails to write its ZPL returns
+// that command's error: the label cannot be read as a printer reads it.
+func TestRenderReturnsWriteError(t *testing.T) {
+	for _, failing := range []zpl.Command{
+		failingCommand{},
+		zpl.NewFieldGroup(failingCommand{}),
+		zpl.NewFieldGroup(zpl.NewFieldGroup(failingCommand{})),
+	} {
+		label := zpl.NewLabel().AddAll(zpl.NewFieldData("ORDER"), failing, zpl.NewBarcodeCode128("12345", 50))
+		if img, err := New(zpl.DPI203).Render(label); img != nil || !errors.Is(err, errFailingCommand) {
+			t.Errorf("Render of %T returned an image: %t, and the error %v; want %v", failing, img != nil, err, errFailingCommand)
+		}
+	}
+
+	// A nil pointer inside the interface is an error in a label, and is left
+	// out of a group, as a nil command is.
+	if img, err := New(zpl.DPI203).Render(zpl.NewLabel().Add((*zpl.Comment)(nil))); img != nil || err == nil {
+		t.Errorf("Render of a nil comment returned an image: %t, and the error %v", img != nil, err)
+	}
+	// A builder method returns its label, so this adds the label to itself.
+	itself := zpl.NewLabel()
+	itself.Add(itself.TextField(10, 10, zpl.Font0, 30, 30, "A"))
+	if img, err := New(zpl.DPI203).Render(itself); img != nil || err == nil {
+		t.Errorf("Render of a label that holds itself returned an image: %t, and the error %v", img != nil, err)
+	}
+	grouped := zpl.NewLabel().Add(zpl.NewFieldGroup((*zpl.Comment)(nil), zpl.NewFieldOrigin(10, 10), zpl.NewFieldData("A")))
+	if !imagesEqual(renderAt4x6(t, grouped), renderLabel(t, "^XA^FO10,10^FDA^FS^XZ")) {
+		t.Errorf("a group with a nil comment draws as %q", grouped.ZPL())
+	}
+}
+
+// failingCommand is a caller's own command that fails to write its ZPL.
+type failingCommand struct{}
+
+var errFailingCommand = errors.New("the command cannot be written")
+
+func (failingCommand) ZPL() string { return "" }
+
+func (failingCommand) WriteTo(io.Writer) (int64, error) { return 0, errFailingCommand }
+
+// ownCommand is a command of a caller's own: it writes its text.
+type ownCommand string
+
+func (c ownCommand) ZPL() string { return string(c) }
+
+func (c ownCommand) WriteTo(w io.Writer) (int64, error) {
+	n, err := io.WriteString(w, string(c))
+	return int64(n), err
+}
+
+// A ^FS written by a command that does not draw, such as a RawCommand, an
+// RFID or a command of the caller's own, ends its field: what the field set
+// before it does not reach the field after it, in a built label as in its ZPL
+// parsed back, and in a FieldGroup too.
+func TestWrittenFieldSeparatorEndsItsField(t *testing.T) {
+	tests := []struct {
+		name        string
+		built, want *zpl.Label
+	}{
+		{
+			name: "a font before a raw field",
+			built: zpl.NewLabel().AddAll(zpl.NewFieldOrigin(10, 10), zpl.NewScalableFont(zpl.Font0, 60, 60),
+				zpl.NewRawCommand("^XGR:LOGO.GRF,1,1^FS"), zpl.NewFieldOrigin(10, 200), zpl.NewFieldData("HHHH")),
+			want: zpl.NewLabel().AddAll(zpl.NewFieldOrigin(10, 200), zpl.NewFieldData("HHHH")),
+		},
+		{
+			name:  "an RFID field that a raw command ends before it opens the next",
+			built: zpl.NewLabel().AddAll(zpl.NewRFID("W,H"), zpl.NewRawCommand("^FS^FO0,0"), zpl.NewFieldData("ABC")),
+			want:  zpl.NewLabel().AddAll(zpl.NewFieldOrigin(0, 0), zpl.NewFieldData("ABC")),
+		},
+		{
+			name: "a font before a field of the caller's own",
+			built: zpl.NewLabel().AddAll(zpl.NewFieldOrigin(10, 10), zpl.NewScalableFont(zpl.Font0, 60, 60),
+				ownCommand("^FN1^FS"), zpl.NewFieldOrigin(10, 200), zpl.NewFieldData("HHHH")),
+			want: zpl.NewLabel().AddAll(zpl.NewFieldOrigin(10, 200), zpl.NewFieldData("HHHH")),
+		},
+		{
+			name: "an RFID field that a command of the caller's own ends in a field group",
+			built: zpl.NewLabel().Add(zpl.NewFieldGroup(zpl.NewRFID("W,H"), ownCommand("^FS"),
+				zpl.NewFieldOrigin(10, 200), zpl.NewFieldData("HHHH"))),
+			want: zpl.NewLabel().AddAll(zpl.NewFieldOrigin(10, 200), zpl.NewFieldData("HHHH")),
+		},
+		{
+			name:  "an RFID field whose parameters hold the ^FS",
+			built: zpl.NewLabel().AddAll(zpl.NewRFID("W,H^FS"), zpl.NewFieldOrigin(10, 200), zpl.NewFieldData("HHHH")),
+			want:  zpl.NewLabel().AddAll(zpl.NewFieldOrigin(10, 200), zpl.NewFieldData("HHHH")),
+		},
+		{
+			name: "an RFID field that a raw ^FS ends in a field group in a field group",
+			built: zpl.NewLabel().Add(zpl.NewFieldGroup(zpl.NewFieldGroup(zpl.NewRFID("W,H"), zpl.NewRawCommand("^FS"),
+				zpl.NewFieldOrigin(10, 200), zpl.NewFieldData("HHHH")))),
+			want: zpl.NewLabel().AddAll(zpl.NewFieldOrigin(10, 200), zpl.NewFieldData("HHHH")),
+		},
+		{
+			name: "an RFID field whose parameters hold the ^FS, in a field group",
+			built: zpl.NewLabel().Add(zpl.NewFieldGroup(zpl.NewRFID("W,H^FS"),
+				zpl.NewFieldOrigin(10, 200), zpl.NewFieldData("HHHH"))),
+			want: zpl.NewLabel().AddAll(zpl.NewFieldOrigin(10, 200), zpl.NewFieldData("HHHH")),
+		},
+		{
+			name: "a font before a raw ^FS in a field group",
+			built: zpl.NewLabel().Add(zpl.NewFieldGroup(zpl.NewFieldOrigin(10, 10), zpl.NewScalableFont(zpl.Font0, 60, 60),
+				zpl.NewRawCommand("^FS"), zpl.NewFieldOrigin(10, 200), zpl.NewFieldData("HHHH"))),
+			want: zpl.NewLabel().AddAll(zpl.NewFieldOrigin(10, 200), zpl.NewFieldData("HHHH")),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			want := renderAt4x6(t, tt.want)
+			if countBlackPixels(want) == 0 {
+				t.Fatal("the field alone draws nothing")
+			}
+			got := renderAt4x6(t, tt.built)
+			if !imagesEqual(got, want) {
+				t.Error("the field after the written ^FS draws differently than it does alone")
+			}
+			if !imagesEqual(got, renderLabel(t, tt.built.ZPL())) {
+				t.Errorf("the built label draws differently from its ZPL %q", tt.built.ZPL())
+			}
+		})
+	}
+}
+
+// A barcode with no data prints nothing and uses up nothing: the ^FR before
+// it reaches the box after it in its field, with an empty ^FD and with no
+// ^FD (a Zebra prints both so, issue 65).
+func TestBarcodeWithNoDataKeepsItsFieldSettings(t *testing.T) {
+	const black = "^FO10,10^GB20,20,20^FS"
+	for _, barcode := range []string{"^BCN,50", "^B7N,5,2", "^BQN,2,3", "^BXN,5,200", "^BON,3", "^BD2", "^BKN,N,50"} {
+		for _, field := range []string{"^FR" + barcode + "^FD^GB20,20,20^FS", "^FR" + barcode + "^GB20,20,20^FS"} {
+			if isBlack(renderLabel(t, "^XA"+black+"^FO10,10"+field+"^XZ").At(15, 15)) {
+				t.Errorf("%s leaves pixel (15,15) black", field)
+			}
+		}
+	}
+
+	want := renderLabel(t, "^XA"+black+"^FO10,10^FR^BCN,50^GB20,20,20^FS^XZ")
+	built := zpl.NewLabel().AddAll(zpl.NewFieldOrigin(10, 10), zpl.NewGraphicBox(20, 20, 20)).
+		Add(zpl.NewFieldGroup(zpl.NewFieldOrigin(10, 10), zpl.NewFieldReverse(), zpl.NewBarcodeCode128("", 50),
+			zpl.NewGraphicBox(20, 20, 20)))
+	if !imagesEqual(renderAt4x6(t, built), want) {
+		t.Error("the built field draws differently from its ZPL")
+	}
+
+	// The same for a barcode the renderer does not draw yet: the group is
+	// drawn as its ZPL reads, and the box after the barcode prints in reverse.
+	for _, barcode := range []zpl.Command{
+		zpl.NewBarcodeCode39("", 50), zpl.NewBarcodeEAN13("", 50), zpl.NewBarcodeUPCA("", 50), zpl.NewBarcodeInterleaved2of5("", 50),
+	} {
+		built := zpl.NewLabel().AddAll(zpl.NewFieldOrigin(10, 10), zpl.NewGraphicBox(20, 20, 20)).
+			Add(zpl.NewFieldGroup(zpl.NewFieldOrigin(10, 10), zpl.NewFieldReverse(), barcode, zpl.NewGraphicBox(20, 20, 20)))
+		if !imagesEqual(renderAt4x6(t, built), want) {
+			t.Errorf("%q draws differently from the reversed box", built.ZPL())
+		}
 	}
 }
 
@@ -1666,6 +2116,33 @@ func TestNestedFieldGroupDrawsAsWritten(t *testing.T) {
 	if !imagesEqual(built, renderLabel(t, label.ZPL())) {
 		t.Error("the built label draws differently from its ZPL")
 	}
+
+	// An empty group writes a ^FS, which ends the field of the ^FO before
+	// it: the box after it is a field with no ^FO, at 0,0.
+	ended := zpl.NewLabel().AddAll(zpl.NewFieldOrigin(100, 100),
+		zpl.NewFieldGroup(zpl.NewFieldGroup(), zpl.NewGraphicBox(20, 20, 2)))
+	if !imagesEqual(renderAt4x6(t, ended), renderLabel(t, "^XA^FO0,0^GB20,20,2^FS^XZ")) {
+		t.Errorf("%q draws differently from its box at 0,0", ended.ZPL())
+	}
+
+	// A parsed label draws as its source reads, whatever command values
+	// write that source: here a box where the parser kept the first of two
+	// boxes as written.
+	swapped, err := zpl.Parse("^XA^PW100^LL100^FO40,40^GB10,10,10^GB20,20,20^FS^XZ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	swapped.Commands()[0].(*zpl.FieldGroup).Commands[1] = zpl.NewGraphicBox(10, 10, 10)
+	if !imagesEqual(renderAt4x6(t, swapped), renderLabel(t, "^XA^PW100^LL100^FO40,40^GB20,20,20^FS^XZ")) {
+		t.Errorf("%q draws more than its last box", swapped.ZPL())
+	}
+
+	// A ^LH that a RawCommand in a group writes moves the fields after it.
+	home := zpl.NewLabel().Add(zpl.NewFieldGroup(zpl.NewRawCommand("^LH30,30"),
+		zpl.NewFieldOrigin(10, 10), zpl.NewGraphicBox(5, 5, 5)))
+	if !imagesEqual(renderAt4x6(t, home), renderLabel(t, "^XA^FO40,40^GB5,5,5^FS^XZ")) {
+		t.Errorf("%q draws differently from its box at 40,40", home.ZPL())
+	}
 }
 
 // An RFID field's data is written to the tag and draws nothing. The field
@@ -1678,6 +2155,69 @@ func TestRFIDFieldDrawsNothing(t *testing.T) {
 	want := renderLabel(t, "^XA^FO10,100^FDName^FS^XZ")
 	if !imagesEqual(got, want) {
 		t.Error("the field after an RFID field draws differently than it does alone")
+	}
+
+	// The data after a ^RF is the tag's. A box in a field with a barcode
+	// command prints as a line, its width by its thickness.
+	box := renderLabel(t, "^XA^FO10,10^GB2,1,1^FS^XZ")
+	for _, barcode := range []string{"^BCN,50", "^BQN,2,3"} {
+		if !imagesEqual(renderLabel(t, "^XA^FO10,10"+barcode+"^GB2,2,1^RFW,H^FD4142^FS^XZ"), box) {
+			t.Errorf("%s before a box and an RFID write draws differently from the line", barcode)
+		}
+	}
+
+	// A built barcode in a field with a ^RF draws nothing, flat or in a
+	// group, as its ZPL parsed back draws nothing.
+	blank := renderLabel(t, "^XA^XZ")
+	for _, bc := range []zpl.Command{
+		zpl.NewBarcodeCode128("4142", 30), zpl.NewBarcodeQR("4142", 3), zpl.NewBarcodeDataMatrix("4142", 3),
+		zpl.NewBarcodePDF417("4142", 5), zpl.NewBarcodeAztec("4142", 3), zpl.NewBarcodeMaxiCode("4142", zpl.MaxiCodeMode4),
+		zpl.NewBarcodeCodabar("A4142B", 30),
+	} {
+		for _, label := range []*zpl.Label{
+			zpl.NewLabel().AddAll(zpl.NewFieldOrigin(10, 10), zpl.NewRFID("W,H"), bc),
+			zpl.NewLabel().AddAll(zpl.NewFieldOrigin(10, 10), zpl.NewRFID("W,H"), zpl.NewFieldGroup(bc)),
+		} {
+			if !imagesEqual(renderAt4x6(t, label), blank) || !imagesEqual(renderLabel(t, label.ZPL()), blank) {
+				t.Errorf("%q draws", label.ZPL())
+			}
+		}
+		if countBlackPixels(renderAt4x6(t, zpl.NewLabel().AddAll(zpl.NewFieldOrigin(10, 10), bc))) == 0 {
+			t.Errorf("%T draws nothing with no ^RF", bc)
+		}
+	}
+
+	// A ^RF before a group is in the group's field: the barcode does not
+	// take the data, so the box prints, as a line.
+	grouped := zpl.NewLabel().AddAll(zpl.NewRFID("W,H"),
+		zpl.NewFieldGroup(zpl.NewGraphicBox(40, 20, 2), zpl.NewBarcodeCode128("12", 40)))
+	if !imagesEqual(renderAt4x6(t, grouped), renderLabel(t, "^XA^FO0,0^GB40,2,2^FS^XZ")) {
+		t.Errorf("%q draws differently from the line", grouped.ZPL())
+	}
+}
+
+// A font with no font letter takes the ^CF font at its own size, built and
+// parsed. A builder call that passes 0 for the font, where Font0 was meant,
+// builds one.
+func TestFontWithNoLetter(t *testing.T) {
+	want := renderLabel(t, "^XA^CFE,20^FO10,10^AEN,60^FDA^FS^XZ")
+	if imagesEqual(want, renderLabel(t, "^XA^CFE,20^FO10,10^FDA^FS^XZ")) {
+		t.Fatal("the font's size changes nothing")
+	}
+	built := zpl.NewLabel().AddAll(zpl.NewChangeFont(zpl.FontE, 20, 0),
+		zpl.NewFieldOrigin(10, 10), zpl.NewScalableFont(0, 60, 0), zpl.NewFieldData("A"))
+	if !imagesEqual(renderAt4x6(t, built), want) {
+		t.Errorf("%q draws differently from the ^CF font at 60 dots", built.ZPL())
+	}
+	if !imagesEqual(renderLabel(t, "^XA^CFE,20^FO10,10^A,60^FDA^FS^XZ"), want) {
+		t.Error("^A,60 draws differently from the ^CF font at 60 dots")
+	}
+
+	// With an orientation and no font, the text is turned too.
+	turned := zpl.NewLabel().AddAll(zpl.NewChangeFont(zpl.FontE, 20, 0), zpl.NewFieldOrigin(10, 10),
+		(&zpl.ScalableFont{Height: 60}).WithOrientation(zpl.OrientationRotated90), zpl.NewFieldData("A"))
+	if !imagesEqual(renderAt4x6(t, turned), renderLabel(t, "^XA^CFE,20^FO10,10^AER,60^FDA^FS^XZ")) {
+		t.Errorf("%q draws differently from the ^CF font at 60 dots, turned", turned.ZPL())
 	}
 }
 

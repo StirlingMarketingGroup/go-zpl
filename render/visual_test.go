@@ -121,6 +121,29 @@ var visualTestCases = []visualTestCase{
 		HeightDots: 1218,
 		DPI:        zpl.DPI203,
 	},
+	// These fixtures cover field data, shapes and settings: a field prints
+	// one thing. Each directory holds the scan of the label a Zebra printed.
+	{
+		Name:       "One Print per Field: Data",
+		Dir:        "field_data",
+		WidthDots:  812,
+		HeightDots: 1218,
+		DPI:        zpl.DPI203,
+	},
+	{
+		Name:       "One Print per Field: Shapes",
+		Dir:        "field_shapes",
+		WidthDots:  812,
+		HeightDots: 1218,
+		DPI:        zpl.DPI203,
+	},
+	{
+		Name:       "One Print per Field: Settings",
+		Dir:        "field_settings",
+		WidthDots:  812,
+		HeightDots: 1218,
+		DPI:        zpl.DPI203,
+	},
 	// README.md shows this label's baseline.png.
 	{
 		Name:       "UPS Import Control",

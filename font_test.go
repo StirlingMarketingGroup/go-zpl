@@ -23,6 +23,17 @@ func TestScalableFont(t *testing.T) {
 			wantZPL: "^AAR,50,40",
 		},
 		{
+			name:    "no font writes no letter",
+			font:    &ScalableFont{Height: 60},
+			wantZPL: "^A,60,0",
+		},
+		{
+			// A letter after ^A is the font, so a NUL stands where it goes.
+			name:    "no font, rotated 90",
+			font:    &ScalableFont{Height: 60, Orientation: OrientationRotated90},
+			wantZPL: "^A\x00R,60,0",
+		},
+		{
 			name:    "font E inverted",
 			font:    NewScalableFont(FontE, 100, 80).WithOrientation(OrientationRotated180),
 			wantZPL: "^AEI,100,80",

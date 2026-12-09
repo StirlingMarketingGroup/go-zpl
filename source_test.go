@@ -364,7 +364,11 @@ func TestFieldKind(t *testing.T) {
 		{name: "image load", src: "^XA^ILR:FORM.GRF^FS^XZ", want: []FieldKind{FieldGraphic}},
 		{name: "box and data", src: "^XA^FO0,0^GB10,10,2^FDa^FS^XZ", want: []FieldKind{FieldGraphic}, hasData: []bool{true}},
 		{name: "box then barcode", src: "^XA^FO0,0^GB10,10,2^BCN,50^FD1^FS^XZ", want: []FieldKind{FieldBarcode}},
-		{name: "barcode then box", src: "^XA^FO0,0^BCN,50^GB10,10,2^FD1^FS^XZ", want: []FieldKind{FieldBarcode}},
+		{name: "barcode then box", src: "^XA^FO0,0^BCN,50^GB10,10,2^FD1^FS^XZ", want: []FieldKind{FieldGraphic}},
+		{name: "barcode, box, then ^A: the barcode prints", src: "^XA^FO0,0^BCN,50^GB10,10,1^A0N,30^FD1^FS^XZ", want: []FieldKind{FieldBarcode}},
+		{name: "box then ^A, no data: nothing prints", src: "^XA^FO0,0^GB10,10,1^A0N,30^FS^XZ", want: []FieldKind{FieldOther}},
+		{name: "box then ^A, the text prints", src: "^XA^FO0,0^GB10,10,1^A0N,30^FD1^FS^XZ", want: []FieldKind{FieldText}},
+		{name: "^A then box, the box prints", src: "^XA^FO0,0^A0N,30^GB10,10,1^FD1^FS^XZ", want: []FieldKind{FieldGraphic}},
 		{name: "RFID write", src: "^XA^RFW,H^FD1234^FS^XZ", want: []FieldKind{FieldRFID}},
 		{name: "RFID read", src: "^XA^RFR,H^FN1^FS^XZ", want: []FieldKind{FieldRFID}},
 		{name: "barcode then RFID", src: "^XA^FO0,0^BCN,50^RFW,H^FD1^FS^XZ", want: []FieldKind{FieldRFID}},
@@ -513,7 +517,7 @@ func TestFieldFont(t *testing.T) {
 		{"^A names only a width", "^XA^FO0,0^A0N,,40^FDA^FS^XZ", []ScalableFont{{Font0, OrientationNormal, 0, 40}}},
 		{"indented ^A with no parameter", "^XA\n  ^FWR\n  ^FO0,0\n  ^A0\n  ^FDA^FS\n^XZ", []ScalableFont{{Font0, OrientationRotated90, 0, 0}}},
 		{"the last ^A of a field", "^XA^FO0,0^A0N,20^A0N,50^FDa^FS^XZ", []ScalableFont{{Font0, OrientationNormal, 50, 0}}},
-		{"^A after the text", "^XA^FO0,0^FDa^A0N,50^FS^XZ", []ScalableFont{{Font0, OrientationNormal, 0, 0}}},
+		{"a ^A after the text sizes it", "^XA^FO0,0^FDa^A0N,50^FS^XZ", []ScalableFont{{Font0, OrientationNormal, 50, 0}}},
 		{"^A applies to its own field", "^XA^CF0,60^FO0,0^A0N,20,20^FDA^FS^FO0,40^FDB^FS^XZ", []ScalableFont{{Font0, OrientationNormal, 20, 20}, {Font0, OrientationNormal, 60, 0}}},
 		{"^A with no font letter", "^XA^CFD,40^FO0,0^A,50,50^FDa^FS^XZ", []ScalableFont{{FontD, OrientationNormal, 50, 50}}},
 		{"^A@", "^XA^CF0,40^FO0,0^A@R,50,50,E:F.TTF^FDa^FS^XZ", []ScalableFont{{'@', OrientationRotated90, 50, 50}}},
@@ -524,6 +528,7 @@ func TestFieldFont(t *testing.T) {
 		{"^CF with a lower-case letter", "^XA^CFd,36,20^FO0,0^FDA^FS^XZ", []ScalableFont{{FontD, OrientationNormal, 36, 20}}},
 		{"indented ^CF, ^FW and ^TB with no parameter", "^XA\n  ^CFB,40,20\n  ^FWR\n  ^CF\n  ^FW\n  ^FO0,0\n  ^TB\n  ^FDA^FS\n^XZ", []ScalableFont{{FontB, OrientationRotated90, 40, 20}}},
 		{"^CF inside a field", "^XA^FO0,0^CF0,50^FDa^FS^XZ", []ScalableFont{{Font0, OrientationNormal, 50, 0}}},
+		{"a ^CF after the text sizes it", "^XA^FO0,0^FDa^CF0,50^FS^XZ", []ScalableFont{{Font0, OrientationNormal, 50, 0}}},
 		{"^CF names only a font", "^XA^CF0,60,40^CFD^FO0,0^FDA^FS^XZ", []ScalableFont{{FontD, OrientationNormal, 60, 40}}},
 		{"^CF names only a size", "^XA^CFB,40^CF,20^FO0,0^FDA^FS^XZ", []ScalableFont{{FontB, OrientationNormal, 20, 0}}},
 		{"^CF names only a height", "^XA^CF0,60,40^CF0,50^FO0,0^FDA^FS^XZ", []ScalableFont{{Font0, OrientationNormal, 50, 0}}},
@@ -730,6 +735,7 @@ func TestFieldCharacterSet(t *testing.T) {
 		{"the toggle", "^XA^CI28^FO0,0^FDa^FS^CI0^FO0,20^FDb^FS^XZ", []int{28, 0}},
 		{"^CI with no number", "^XA^CI^FO0,0^FDa^FS^XZ", []int{0}},
 		{"between a barcode and its data", "^XA^FO0,0^BCN,50^CI27^FDa^FS^XZ", []int{27}},
+		{"after the data", "^XA^FO0,0^FDa^CI27^FS^XZ", []int{27}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -870,6 +876,19 @@ func TestSetFieldData(t *testing.T) {
 		want    string
 		wantErr string
 	}{
+		{
+			name:  "field after a ^GF",
+			src:   "^XA^FO0,0^FDa^GFA,1,1,1,FF^FDb^FS^XZ",
+			index: 1,
+			data:  "c",
+			want:  "^XA^FO0,0^FDa^GFA,1,1,1,FF^FDc^FS^XZ",
+		},
+		{
+			name: "data of a field that a ^GF ends",
+			src:  "^XA^FO0,0^FDa^GFA,1,1,1,FF^FDb^FS^XZ",
+			data: "c",
+			want: "^XA^FO0,0^FDc^GFA,1,1,1,FF^FDb^FS^XZ",
+		},
 		{
 			name: "text",
 			src:  "^XA^FO10,20^A0N,30,30^FDHello^FS^XZ",
@@ -1173,6 +1192,8 @@ func TestDeleteField(t *testing.T) {
 		{name: "field with no ^FS", src: "^XA^FO0,0^FDA^FS^FO0,10^FDopen^XZ", index: 1, want: "^XA^FO0,0^FDA^FS^XZ"},
 		{name: "RFID write goes with its data", src: "^XA^RFW,H^FD1234^FS^FO20,20^FD5678^FS^XZ", index: 0, want: "^XA^FO20,20^FD5678^FS^XZ"},
 		{name: "printer command after graphic data stays", src: "^XA^FO0,0^GFA,1,1,1,FF~HI^FS^XZ", index: 0, want: "^XA~HI^XZ"},
+		{name: "field a ^GF ends", src: "^XA^FO0,0^GFA,1,1,1,FF^FDx^FS^XZ", index: 0, want: "^XA^FDx^FS^XZ"},
+		{name: "field after a ^GF", src: "^XA^FO0,0^GFA,1,1,1,FF^FDx^FS^XZ", index: 1, want: "^XA^FO0,0^GFA,1,1,1,FF^XZ"},
 		{name: "text after its ^FS goes with it", src: "^XA^CF0,30\n^FO0,0^FDA^FS // name\n  ^FO0,10^FDB^FS^XZ", index: 0, want: "^XA^CF0,30\n  ^FO0,10^FDB^FS^XZ"},
 		{name: "its line goes with the spaces that end it", src: "^XA\n^FO0,0^FDA^FS  \n^FO0,10^FDB^FS\n^XZ", index: 0, want: "^XA\n^FO0,10^FDB^FS\n^XZ"},
 		{name: "caret changed", src: "^XA^CC!!FO0,0!FDA!FS!FO0,10!FDB!FS!XZ", index: 1, want: "^XA^CC!!FO0,0!FDA!FS!XZ"},
@@ -1191,6 +1212,24 @@ func TestDeleteField(t *testing.T) {
 				t.Fatalf("ZPL\n got %q\nwant %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// DeleteField refuses a field when the label would read what is left as other
+// commands, and leaves the label as it is. Here ^CCG makes G the caret. The
+// field is the box and the SI that ends it. A lone caret stands on each side
+// of that SI, and with the SI gone the two would read as one command, GG.
+func TestDeleteFieldRefused(t *testing.T) {
+	const src = "\x02^GB^CCGG\x0fG"
+	label := mustParse(t, src)
+	if err := label.DeleteField(0); err == nil || !strings.Contains(err.Error(), "cannot be deleted") || label.ZPL() != src {
+		t.Fatalf("DeleteField returned %v and left %q", err, label.ZPL())
+	}
+
+	// A lone caret beside a command reads the same with the field gone.
+	label = mustParse(t, "^XA^FO0,0^FDA^^FS\n^FO0,9^FDB^FS^XZ")
+	if err := label.DeleteField(0); err != nil || label.ZPL() != "^XA^^FO0,9^FDB^FS^XZ" {
+		t.Fatalf("DeleteField returned %v and left %q", err, label.ZPL())
 	}
 }
 
@@ -1242,6 +1281,28 @@ func TestInsertField(t *testing.T) {
 		want  string
 	}{
 		{
+			// The ^FS that InsertField adds is the graphic's: a ~ command
+			// before it is no part of a field.
+			name: "a graphic, a ~ command, and no ^FS",
+			src:  "^XA^XZ",
+			cmds: []Command{NewRawCommand("^GFA,1,1,1,FF~HS")},
+			want: "^XA^GFA,1,1,1,FF~HS^FS^XZ",
+		},
+		{
+			name: "a graphic, a ~ command, and its ^FS",
+			src:  "^XA^XZ",
+			cmds: []Command{NewRawCommand("^GFA,1,1,1,FF~HS^FS")},
+			want: "^XA^GFA,1,1,1,FF~HS^FS^XZ",
+		},
+		{
+			// A ^GF ends its field, so a field can go after it.
+			name:  "after a field a ^GF ends",
+			src:   "^XA^FO0,0^GFA,1,1,1,FF^XZ",
+			index: 1,
+			cmds:  text,
+			want:  "^XA^FO0,0^GFA,1,1,1,FF^FO1,1^FDZ^FS^XZ",
+		},
+		{
 			// The graphic writes the ^FS of its field, and the length of its
 			// data as its first count, whatever DataBytes says.
 			name:  "binary graphic",
@@ -1249,6 +1310,20 @@ func TestInsertField(t *testing.T) {
 			index: 2,
 			cmds:  []Command{NewFieldOrigin(1, 2), &GraphicField{Format: GraphicFieldBinary, DataBytes: 8, TotalBytes: 1, BytesPerRow: 1, BinaryData: []byte("X")}},
 			want:  "^XA^FO0,0^FDA^FS^FO0,10^FDB^FS^FO1,2^GFB,1,1,1,X^FS^XZ",
+		},
+		{
+			name:  "Code 128 with no data",
+			src:   src,
+			index: 2,
+			cmds:  []Command{NewFieldOrigin(1, 2), NewBarcodeCode128("", 50)},
+			want:  "^XA^FO0,0^FDA^FS^FO0,10^FDB^FS^FO1,2^BCN,50,Y,N,N,N^FD^FS^XZ",
+		},
+		{
+			name:  "PDF417 with no data",
+			src:   src,
+			index: 2,
+			cmds:  []Command{NewFieldOrigin(1, 2), NewBarcodePDF417("", 5)},
+			want:  "^XA^FO0,0^FDA^FS^FO0,10^FDB^FS^FO1,2^B7N,5,0,0,0,N^FD^FS^XZ",
 		},
 		{
 			name:  "start",
@@ -1588,7 +1663,8 @@ func (c rawCommand) WriteTo(w io.Writer) (int64, error) {
 
 // InsertField writes a FieldGroup as one field, its commands and then one
 // ^FS. A command of the caller's own is written whole: here its last three
-// bytes are graphic data.
+// bytes are graphic data. The ^FR is before the ^GF, because a ^GF ends its
+// field and a command after it would be a second field.
 func TestInsertFieldWritesAFieldGroup(t *testing.T) {
 	tests := []struct {
 		name string
@@ -1602,8 +1678,13 @@ func TestInsertFieldWritesAFieldGroup(t *testing.T) {
 		},
 		{
 			name: "a command of the caller's own",
-			cmds: []Command{NewFieldGroup(rawCommand("^FO1,2^GFB,3,3,3,^FS"), NewFieldReverse())},
-			want: "^FO1,2^GFB,3,3,3,^FS^FR^FS",
+			cmds: []Command{NewFieldGroup(NewFieldReverse(), rawCommand("^FO1,2^GFB,3,3,3,^FS"))},
+			want: "^FR^FO1,2^GFB,3,3,3,^FS^FS",
+		},
+		{
+			name: "a barcode with no data and field data after it",
+			cmds: []Command{NewFieldGroup(NewFieldOrigin(1, 2), NewBarcodeCode128("", 50), NewFieldData("x"))},
+			want: "^FO1,2^BCN,50,Y,N,N,N^FD^FDx^FS",
 		},
 	}
 	for _, tt := range tests {
@@ -1649,6 +1730,20 @@ func TestInsertFieldRefused(t *testing.T) {
 			wantErr: "nil command",
 		},
 		{
+			// A command that fails to write is not left out: the insert fails.
+			name:    "a group that fails to write",
+			src:     src,
+			cmds:    []Command{NewFieldOrigin(1, 2), NewFieldGroup(failingCommand{})},
+			wantErr: errFailingCommand.Error(),
+		},
+		{
+			// A ~ command after the field's ^FS is outside the field.
+			name:    "a ~ command after the ^FS",
+			src:     "^XA^XZ",
+			cmds:    []Command{NewRawCommand("^GFA,1,1,1,FF^FS~HI")},
+			wantErr: "exactly one field",
+		},
+		{
 			name:    "state command first",
 			src:     src,
 			cmds:    []Command{NewChangeFont(Font0, 30, 10), NewFieldOrigin(0, 0), NewFieldData("A")},
@@ -1671,6 +1766,13 @@ func TestInsertFieldRefused(t *testing.T) {
 			name:    "two shapes",
 			src:     src,
 			cmds:    []Command{NewFieldOrigin(1, 2), NewGraphicBox(4, 5, 1), NewGraphicCircle(4, 1)},
+			wantErr: "exactly one field",
+		},
+		{
+			// The barcode ends its field, with data or without.
+			name:    "field data after a barcode with no data",
+			src:     src,
+			cmds:    []Command{NewFieldOrigin(1, 2), NewBarcodeCode128("", 50), NewFieldData("x")},
 			wantErr: "exactly one field",
 		},
 		{
@@ -1844,6 +1946,10 @@ func FuzzEditFields(f *testing.F) {
 	f.Add("^XA^FO0,0^FDA^FS^CD", "x", 1)                              // a ^CD with no character yet
 	f.Add("^XA^FO0,0^FDA\x0f\x03", "a\x0fb", 0)                       // SI ends the field, and data that holds SI
 	f.Add("\x02^FO0,0^FH^FDA\x0f\x03", "a\x02b\x03", 0)               // STX and ETX around a field whose ^FH escapes them
+	f.Add("^XA^FO0,0^GFA,1,1,1,FF^FDx^FS^FS^XZ", "x", 1)              // a ^FS left behind after a field that a ^GF ends
+	f.Add("^XA^gF,,,,0^A^FS^FS", "0", 1)                              // the same, after a ^GF in small letters
+	f.Add("^XA^FO0,0^GFA,1,1,1,FF^FDx^FS~HI^FS^XZ", "x", 1)           // the same, with a ~ command before the ^FS
+	f.Add("\x02^GB^CCGG\x0fG", "0", 0)                                // two lone carets that only the deleted field keeps apart
 	f.Fuzz(func(t *testing.T, src, data string, index int) {
 		// Each edit starts from its own parse of the labels.
 		labels, forDelete, forInsert := mustParseAll(t, src), mustParseAll(t, src), mustParseAll(t, src)
@@ -1871,18 +1977,27 @@ func FuzzEditFields(f *testing.F) {
 				}
 
 				label = forDelete[n]
-				if err := label.DeleteField(index); err != nil {
-					t.Fatalf("DeleteField(%d) on %q: %v", index, part, err)
+				gfEnded := index > 0 && label.parsed.fields[index-1].ends == fieldEndGF
+				err := label.DeleteField(index)
+				if err != nil && label.ZPL() != part {
+					t.Fatalf("DeleteField(%d) on %q failed with %v and left %q", index, part, err, label.ZPL())
 				}
 				// White space left behind can become the end of the line of
-				// the field before. Every other field keeps its exact text.
+				// the field before, and a ^FS left behind ends a field before
+				// that a ^GF ended. Every other field keeps its exact text.
 				want, after := slices.Delete(slices.Clone(before), index, index+1), spanlessFields(t, label)
 				if index > 0 && len(after) == len(want) {
-					if grown, ok := strings.CutPrefix(after[index-1].ZPL, want[index-1].ZPL); ok && strings.Trim(grown, " \t\r\n") == "" {
+					grown, ok := strings.CutPrefix(after[index-1].ZPL, want[index-1].ZPL)
+					_, characters := splitSourceCommands(want[index-1].ZPL, label.parsed.fields[index-1].characters)
+					commands, _ := splitSourceCommands(grown, characters)
+					leftFS := len(commands) > 0 && commands[len(commands)-1].code == "FS" && !slices.ContainsFunc(commands[:len(commands)-1], func(cmd sourceCommand) bool {
+						return !strings.HasPrefix(cmd.code, "~")
+					})
+					if ok && (strings.Trim(grown, " \t\r\n") == "" || gfEnded && leftFS) {
 						want[index-1].ZPL = after[index-1].ZPL
 					}
 				}
-				if !slices.Equal(after, want) {
+				if err == nil && !slices.Equal(after, want) {
 					t.Fatalf("DeleteField(%d) on %q left %q", index, part, label.ZPL())
 				}
 			}

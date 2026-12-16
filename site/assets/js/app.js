@@ -507,12 +507,12 @@ END:VCARD^FS
 ^FO50,275^BXN,6,200^FDDataMatrix 123^FS
 
 ^FX MaxiCode
-^FO450,250^FDMaxiCode:^FS
-^FO420,275^BD2^FH_^FD000000000000000[)>_1E01_1D961Z00000001_1DUPSN_1D12345_1E07TESTDATA_0D_1E_04^FS
+^FO500,250^FDMaxiCode:^FS
+^FO500,275^BD2^FH_^FD000000000000000[)>_1E01_1D961Z00000001_1DUPSN_1D12345_1E07TESTDATA_0D_1E_04^FS
 
-^FX PDF417 - on its own row since it's wide
+^FX PDF417
 ^FO50,480^FDPDF417:^FS
-^FO50,505^B7N,50,2^FDPDF417 Demo^FS
+^FO50,505^B7N,10,2,3^FDPDF417 Demo^FS
 
 ^FX Note about other barcodes
 ^CF0,16
@@ -858,7 +858,10 @@ function initControls() {
     const ignoreLabelHomeEl = document.getElementById('ignore-label-home');
 
     if (saved) {
-        dpiEl.value = saved.dpi || DEFAULT_DPI;
+        dpiEl.value = saved.dpi;
+        if (!dpiEl.value) {
+            dpiEl.value = DEFAULT_DPI;
+        }
         unitEl.value = saved.unit || 'in';
         // Default to true (checked) if not saved
         ignoreLabelHomeEl.checked = saved.ignoreLabelHome !== false;
